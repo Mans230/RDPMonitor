@@ -1,0 +1,81 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  color: #f4f4f5;
+  background: #111112;
+  --surface: #1a1a1c;
+  --frame: #303033;
+  --text-secondary: #b1b1b9;
+  --signal: #81b7ef;
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; color: inherit; cursor: pointer; min-height: 44px; }
+button:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+.shell { min-height: 100vh; display: flex; flex-direction: column; }
+.masthead, main, nav { width: min(100%, 850px); margin-inline: auto; }
+.masthead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 62px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--frame);
+}
+.mark { color: var(--signal); font-size: 28px; line-height: 1; }
+.product { font-weight: 650; }
+.demo { margin-left: auto; color: var(--text-secondary); font-size: 13px; }
+main { flex: 1; padding: 22px 16px; }
+.heading { margin: 0 2px 16px; }
+h1, h2, p, dl, dd, ul { margin: 0; }
+h1 { font-size: 26px; letter-spacing: -.025em; margin-top: 3px; }
+h2 { font-size: 15px; font-weight: 650; }
+.muted { color: var(--text-secondary); font-size: 13px; }
+.overview { display: grid; gap: 12px; }
+.panel { background: var(--surface); border: 1px solid var(--frame); border-radius: 12px; padding: 15px; min-width: 0; }
+.chart-head, .reading, .latest, dl div, li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.range { display: flex; padding: 2px; border: 1px solid var(--frame); border-radius: 8px; }
+.range button { padding: 0 8px; min-width: 37px; background: transparent; border: 0; border-radius: 5px; font-size: 12px; }
+.range button[aria-pressed="true"] { background: #36363a; }
+.reading { margin-top: 8px; align-items: baseline; }
+.reading strong { font-size: 36px; font-weight: 600; letter-spacing: -.05em; }
+.graph { display: grid; grid-template-columns: 31px 1fr; gap: 7px; height: 140px; margin-top: 10px; }
+.axis { display: flex; flex-direction: column; justify-content: space-between; color: var(--text-secondary); font-size: 11px; }
+.plot {
+  border-block: 1px solid var(--frame);
+  position: relative;
+}
+.plot::before { content: ""; position: absolute; top: 50%; inset-inline: 0; border-top: 1px solid var(--frame); }
+.bars { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: end; gap: 3px; padding: 0 3px; height: 100%; }
+.bars span { position: relative; height: var(--value); border-radius: 2px 2px 0 0; background: var(--signal); transform-origin: bottom; }
+.range-30m span { animation: grow-short 250ms ease-out both; }
+.range-1h span { animation: grow-hour 250ms ease-out both; }
+.range-6h span { animation: grow-long 250ms ease-out both; }
+@keyframes grow-short { from { transform: scaleY(.15); opacity: .45; } }
+@keyframes grow-hour { from { transform: scaleY(.15); opacity: .45; } }
+@keyframes grow-long { from { transform: scaleY(.15); opacity: .45; } }
+.time { display: flex; justify-content: space-between; margin: 7px 0 0 38px; color: var(--text-secondary); font-size: 11px; }
+dl { margin-top: 7px; }
+dl div { padding: 8px 0; border-bottom: 1px solid var(--frame); font-size: 14px; }
+dt { color: var(--text-secondary); }
+.latest { margin-top: 11px; }
+.latest p, .backup-panel p { margin-top: 4px; }
+.action { padding: 0 10px; background: transparent; font-size: 13px; font-weight: 600; border: 1px solid #505055; border-radius: 8px; }
+nav { position: sticky; bottom: 0; display: flex; justify-content: center; gap: 8px; border-top: 1px solid var(--frame); background: #111112; padding: 6px 16px; }
+nav button { border: 0; border-radius: 8px; padding: 0 16px; background: transparent; color: var(--text-secondary); }
+nav button[aria-current="page"] { background: #2d2d30; color: #fff; }
+ul { list-style: none; padding: 0; margin-top: 12px; }
+li { padding: 12px 0; border-top: 1px solid var(--frame); font-size: 14px; }
+li div { display: grid; gap: 4px; }
+.failed { color: #ffb7a6; font-size: 13px; }
+.size { white-space: nowrap; }
+.enter { animation: enter 180ms ease-out both; }
+@keyframes enter { from { transform: translateY(6px); opacity: .55; } }
+@media (min-width: 700px) {
+  .overview { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .graph { height: 170px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .enter, .bars span { animation: none; }
+}

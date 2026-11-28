@@ -7,3 +7,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "RDPMonitorAndroid"
 include(":app")
+include(":effect-review")
