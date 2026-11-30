@@ -110,7 +110,9 @@ private val LocalBackdrop = staticCompositionLocalOf { Backdrop() }
     val backdrop = LocalBackdrop.current
     val shape = RoundedCornerShape(radius)
     var position by remember { mutableStateOf(Offset.Zero) }
-    Box(modifier.onGloballyPositioned { position = it.positionInRoot() }.clip(shape)
+    val tracksBackdrop = backdrop.bitmap != null && Build.VERSION.SDK_INT >= 31
+    val positionTracking = if (tracksBackdrop) Modifier.onGloballyPositioned { position = it.positionInRoot() } else Modifier
+    Box(modifier.then(positionTracking).clip(shape)
         .background(Panel.copy(alpha = if (Build.VERSION.SDK_INT >= 31) .82f else .94f))
         .border(1.dp, Signal.copy(alpha = .14f), shape)) {
         val bitmap = backdrop.bitmap

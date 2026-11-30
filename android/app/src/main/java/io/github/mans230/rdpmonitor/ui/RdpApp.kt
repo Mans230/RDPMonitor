@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateDpAsState
@@ -12,6 +11,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -34,11 +37,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import io.github.mans230.rdpmonitor.*
 import io.github.mans230.rdpmonitor.data.DemoData
 import io.github.mans230.rdpmonitor.feature.activity.ActivityScreen
 import io.github.mans230.rdpmonitor.feature.bandwidth.BandwidthScreen
 import io.github.mans230.rdpmonitor.feature.connect.ConnectScreen
+import io.github.mans230.rdpmonitor.feature.files.ServerFilesScreen
 import io.github.mans230.rdpmonitor.feature.more.*
 import io.github.mans230.rdpmonitor.feature.overview.*
 import io.github.mans230.rdpmonitor.ui.components.*
@@ -51,6 +56,13 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
     val appearance = appearanceAction()
     val snapshot = state.snapshot
+    val samplesPaused by produceState(false, state.selected?.id, snapshot?.capturedAt, state.connected, state.demo) {
+        value = false
+        if (snapshot != null && state.connected && !state.demo) {
+            delay(15_000)
+            value = true
+        }
+    }
     val serverWorkspace = LocalServerWorkspace.current
     val connections = { if (serverWorkspace != null && !state.demo) serverWorkspace() else model.connectScreen() }
     if (workspaceContent == null && (state.connectionScreen || snapshot == null && !showShell)) {
@@ -66,9 +78,10 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     val route = "${state.selected?.id}:${state.destination}:$detail:$workspaceKey"
     val scroll = rememberSaveable(route, saver = LazyListState.Saver) { LazyListState() }
     val open: (Feature) -> Unit = { model.closeForm(); model.destination(Destination.More); detail = it.name }
+    val openFiles = { detail = null; model.destination(Destination.Files) }
     val directory: @Composable () -> Unit = {
         MoreScreen(open, { detail = null; connections() },
-            { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) })
+            { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles)
     }
     ActionReviewDialog(state, model)
     OperationFeedback(state, model, openBrowser)
@@ -81,25 +94,27 @@ import io.github.mans230.rdpmonitor.ui.theme.*
         Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).testTag("section-navigation"), contentAlignment = Alignment.Center) {
             FunctionDock(if (workspaceContent != null) null else selected, if (workspaceContent != null) Destination.More else state.destination,
                 { onNavigate(); detail = null; model.closeForm(); model.destination(Destination.Overview) }, { onNavigate(); open(it) },
-                { onNavigate(); detail = null; model.closeForm(); model.destination(Destination.More) }, scrolling = scroll.isScrollInProgress)
+                { onNavigate(); detail = null; model.closeForm(); model.destination(Destination.More) },
+                scrolling = scroll.isScrollInProgress, activity = { onNavigate(); detail = null; model.destination(Destination.Activity) })
         }
     }) { padding ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
             val scrollingInk by animateFloatAsState(if (scroll.isScrollInProgress && LocalMotionEnabled.current) .32f else 0f, if (LocalMotionEnabled.current) tween(140) else snap(), label = "Scroll edge")
             val edgeInk = Signal
-            val edge = if (maxWidth < 351.dp) 16.dp else 20.dp
+            val showSampleBadge = state.demo && maxWidth >= 365.dp
+            val edge = if (maxWidth < 351.dp) 16.dp else 24.dp
             LazyColumn(Modifier.align(Alignment.TopCenter).widthIn(max = 1104.dp).fillMaxHeight().testTag("app-content").drawWithContent {
                     drawContent()
                     if (scroll.canScrollBackward) drawRect(edgeInk.copy(alpha = scrollingInk), size = Size(size.width, 1.dp.toPx()))
                 }, state = scroll,
-                contentPadding = PaddingValues(horizontal = edge, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                contentPadding = PaddingValues(start = edge, end = edge, top = 12.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 item {
-                    Column {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PulseMark()
-                        Column(Modifier.weight(1f)) {
-                            Text("RDPMonitor", style = MaterialTheme.typography.titleMedium)
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("RDPMonitor", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (showSampleBadge) Text("Sample workspace", Modifier.padding(end = 4.dp),
+                            color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val toggleTheme = LocalToggleAppearance.current
                         val darkAppearance = LocalDarkAppearance.current
                         Surface(shape = RoundedCornerShape(6.dp), color = Tray, border = BorderStroke(1.dp, Rule)) {
@@ -109,10 +124,20 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                             MotionIconButton(onClick = appearance) { Icon(Icons.Outlined.Tune, "Appearance") }
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(if (state.demo) "Sample data" else state.selected?.name ?: snapshot?.host ?: "No server connected", Modifier.weight(1f), color = Muted, fontSize = 12.sp)
-                        MotionIconButton(onClick = { detail = null; connections() }, enabled = !state.busy && !state.actionBusy) { Icon(Icons.Outlined.Dns, "Server connections") }
-                        LocalAppAccount.current?.let { account -> MotionIconButton(onClick = account, enabled = !state.busy && !state.actionBusy) { Icon(Icons.Outlined.AccountCircle, "Account") } }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ServerStrip(state.selected?.name ?: snapshot?.host ?: "No server connected",
+                            when {
+                                state.demo -> "Sample data"
+                                state.connected && state.readingsStale -> "Stale"
+                                samplesPaused -> "Readings paused"
+                                state.connected -> "Connected"
+                                else -> "Disconnected"
+                            }, Modifier.weight(1f), enabled = !state.busy && !state.actionBusy) { detail = null; connections() }
+                        if (workspaceContent != null) LocalAppAccount.current?.let { account ->
+                            MotionIconButton(onClick = account, enabled = !state.busy && !state.actionBusy) {
+                                Icon(Icons.Outlined.AccountCircle, "Account")
+                            }
+                        }
                         if (!state.demo) MotionIconButton(onClick = {
                             model.refresh()
                             if (isOverview && state.administration) model.loadDocuments(listOf("/api/backup", "/api/sysinfo"))
@@ -120,11 +145,13 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                     }
                     }
                 }
-                if (state.demo) item { Notice("Demo mode · Sample data · Server changes are unavailable") }
-                else if (snapshot != null) item { Text("Last reading ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(snapshot.capturedAt))}", color = Muted, fontSize = 12.sp) }
+                if (!state.demo && snapshot != null) item { Text("Last reading ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(snapshot.capturedAt))}", color = Muted, fontSize = 12.sp) }
                 if (snapshot != null && !state.demo && (!state.connected || state.readingsStale)) item {
                     Notice(if (!state.connected) "Session ended · readings are stale" else "Connection interrupted · readings are stale", true)
                     CossTextButton(onClick = { if (state.connected) model.refresh() else model.reconnect() }) { Text(if (state.connected) "Retry" else "Sign in again") }
+                }
+                if (samplesPaused && state.connected && !state.readingsStale) item {
+                    Notice("The server is responding but has not sent a new monitoring sample in 15 seconds.", true)
                 }
                 state.message?.let { message -> item { Notice(message, true) } }
                 if (workspaceContent != null) item { MotionIconButton(onClick = { workspaceBack?.invoke() ?: onNavigate() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Go back") } }
@@ -136,6 +163,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                     Column(pageMotion(route), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         if (workspaceContent != null) workspaceContent()
                         else if (selected == null && state.destination == Destination.More) directory()
+                        else if (selected == null && state.destination == Destination.Files) ServerFilesScreen(state, model)
                         else if (snapshot == null) {
                             PageTitle("Server disconnected", "")
                             Notice("Choose a saved server to reconnect. No readings are displayed.")
@@ -144,8 +172,11 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                             Feature.Processes -> if (state.demo) ActivityScreen(snapshot, emptyList(), processesOnly = true) else LiveActivity(state, model, processesOnly = true)
                             Feature.History -> ResourceHistory(snapshot)
                             null -> when (state.destination) {
-                                Destination.Overview -> OverviewScreen(snapshot, state)
-                                Destination.Bandwidth -> if (state.demo) BandwidthScreen(DemoData.traffic) else LiveBandwidth(state, model, openBrowser)
+                                Destination.Overview -> OverviewScreen(snapshot, state,
+                                    onBandwidth = { model.destination(Destination.Bandwidth) },
+                                    onProtection = { open(Feature.Protection) }, onBackups = { open(Feature.Backups) })
+                                Destination.Bandwidth -> if (state.demo) BandwidthScreen(DemoData.traffic, snapshot, openFiles) else LiveBandwidth(state, model, openBrowser, openFiles)
+                                Destination.Files -> ServerFilesScreen(state, model)
                                 Destination.Activity -> if (state.demo) ActivityScreen(snapshot, DemoData.incidents) else LiveActivity(state, model)
                                 Destination.More -> {
                                     directory()
@@ -160,22 +191,35 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     }
 }
 
+@Composable private fun ServerStrip(name: String, status: String, modifier: Modifier, enabled: Boolean, onClick: () -> Unit) {
+    GlassSurface(modifier, radius = 28.dp, blur = 12.dp) {
+        Row(Modifier.fillMaxWidth().semantics { contentDescription = "Server connections" }
+            .motionClickable(enabled = enabled, onClick = onClick).heightIn(min = 50.dp).padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(CossIcons.Server, null, Modifier.size(17.dp), tint = Signal)
+            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (status == "Connected") Box(Modifier.size(5.dp).background(Color(0xFF249259), RoundedCornerShape(50)))
+            Text(status, style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 1)
+            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp), tint = Muted)
+        }
+    }
+}
+
 @Composable internal fun FunctionDock(selected: Feature?, destination: Destination, overview: () -> Unit,
-    open: (Feature) -> Unit, more: () -> Unit, scrolling: Boolean = false) {
+    open: (Feature) -> Unit, more: () -> Unit, scrolling: Boolean = false, activity: () -> Unit = {}) {
     val motion = LocalMotionEnabled.current
     val dockScale by animateFloatAsState(if (scrolling && motion) .985f else 1f,
         if (motion) spring(dampingRatio = 1f, stiffness = 550f) else snap(), label = "Dock scroll response")
     BoxWithConstraints {
-        val compact = maxWidth < 340.dp
-        GlassSurface(Modifier.graphicsLayer { scaleX = dockScale; scaleY = dockScale }, radius = 32.dp, blur = 24.dp) {
+        GlassSurface(Modifier.shadow(7.dp, RoundedCornerShape(38.dp)).graphicsLayer { scaleX = dockScale; scaleY = dockScale }, radius = 38.dp, blur = 18.dp) {
             BoxWithConstraints(Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(5.dp)) {
-                val labels = listOf("Overview", "Protect", "Backups", "Processes", "More")
-                val features = listOf(null, Feature.Protection, Feature.Backups, Feature.Processes, null)
+                val labels = listOf("Overview", "Protection", "Backups", "Activity", "More")
+                val features = listOf(null, Feature.Protection, Feature.Backups, null, null)
                 val activeIndex = when {
                     selected == null && destination == Destination.Overview -> 0
                     selected == Feature.Protection -> 1
                     selected == Feature.Backups -> 2
-                    selected == Feature.Processes -> 3
+                    selected == null && destination == Destination.Activity -> 3
                     else -> 4
                 }
                 val cell = maxWidth / 5
@@ -183,7 +227,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                     if (motion) spring(dampingRatio = .86f, stiffness = 480f) else snap(), label = "Dock selection position")
                 Box(Modifier.matchParentSize()) {
                     Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(position.roundToPx(), 0) }.width(cell).fillMaxHeight()
-                        .background(Signal.copy(alpha = .12f), RoundedCornerShape(26.dp)).testTag("dock-indicator"))
+                        .background(if (LocalDarkAppearance.current) Ground else Color.White, RoundedCornerShape(32.dp)).testTag("dock-indicator"))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     labels.forEachIndexed { index, label ->
@@ -193,14 +237,14 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                             if (motion) tween(160) else snap(), label = "Navigation tint")
                         val lift by animateFloatAsState(if (active && motion) -1.5f else 0f,
                             if (motion) spring(dampingRatio = .8f, stiffness = 600f) else snap(), label = "Navigation icon lift")
-                        val icon = when (index) { 0 -> CossIcons.Activity; 1 -> Icons.Outlined.VerifiedUser; 2 -> CossIcons.Archive; 3 -> CossIcons.ListFilter; else -> Icons.Outlined.MoreHoriz }
+                        val icon = when (index) { 0 -> Icons.Outlined.Dashboard; 1 -> Icons.Outlined.VerifiedUser; 2 -> CossIcons.Archive; 3 -> CossIcons.Activity; else -> Icons.Outlined.Apps }
                         Column(Modifier.weight(1f).pressMotion(interaction)
                             .selectable(active, interactionSource = interaction, indication = LocalIndication.current, role = Role.Tab,
-                                onClick = { when (index) { 0 -> overview(); 4 -> more(); else -> open(features[index]!!) } })
+                                onClick = { when (index) { 0 -> overview(); 3 -> activity(); 4 -> more(); else -> features[index]?.let(open) } })
                             .padding(horizontal = 2.dp, vertical = 8.dp).heightIn(min = 44.dp),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Icon(icon, null, Modifier.size(18.dp).graphicsLayer { translationY = lift.dp.toPx() }, tint = tint)
-                            Text(if (compact && index == 3) "Tasks" else label, maxLines = 1, fontSize = 11.sp, color = tint)
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = tint)
                         }
                     }
                 }

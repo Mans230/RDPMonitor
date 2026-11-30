@@ -4,6 +4,7 @@ config.json.bak
 webconsole/webconsole_state.json
 webconsole/webconsole_audit.jsonl
 webconsole/webconsole_history.json
+webconsole/webconsole_app_history.sqlite3*
 webconsole/webconsole.pid
 webconsole/tls/
 *.pem
@@ -53,3 +54,5 @@ webconsole/webconsole_audit.jsonl.*
 *.session-*
 image_state.json
 test-runtime/
+
+/mobile-transfers/

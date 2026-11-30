@@ -28,7 +28,9 @@ REQUIRED = {"rdp_monitor.py", "rdp_suite.py", "suite_update.py", "requirements.l
             "webconsole/RDPWebConsole.py", "webconsole/webconsole_ui.html",
             "private_panel.py", "webconsole/private_cli.py", "webconsole/passkey_auth.py",
             "webconsole/passkeys.js", "webconsole/proxy_security.py", "requirements-passkey.txt",
-            "webconsole/mobile_pairing.py", "webconsole/mobile_authorize.html"}
+            "webconsole/mobile_pairing.py", "webconsole/mobile_authorize.html",
+            "webconsole/mobile_pair_phone.html", "pair_phone.py",
+            "webconsole/app_history.py", "webconsole/app_icons.py", "webconsole/mobile_files.py"}
 TASKS = ("RDPSuite", "RDPSuiteBoot", "RDPSuiteBackup")
 
 
@@ -444,7 +446,17 @@ class WindowsRuntime:
         reads = {"suite_update_get", "settings_get", "setup_get", "setup_jobs", "setup_browse", "users_list", "traffic_get", "rdp_status"}
         for path in [*control.glob("request-*.json"), *control.glob("*.processing"), control / "request.json"]:
             if not path.exists():continue
-            request = read_json(path)
+            try:
+                request = read_json(path)
+            except (OSError, ValueError):
+                return "An administrative request has unreadable state."
+            if not isinstance(request, dict):
+                return "An administrative request has unreadable state."
+            if not request:
+                continue  # The monitor may have removed it between listing and reading.
+            expires = request.get("expires")
+            if re.fullmatch(r"request-[a-f0-9]{32}\.json", path.name) and type(expires) in (float, int) and expires <= time.time():
+                continue  # An unclaimed expired request can no longer begin executing.
             if request.get("action") not in reads:
                 return "An administrative request is running."
         if (self.root / "backup/control/request.json").exists():return "A backup is queued."

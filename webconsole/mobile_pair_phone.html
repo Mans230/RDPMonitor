@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pair phone | RDPMonitor</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
+body{margin:0}main{max-width:37rem;margin:4rem auto;padding:0 1.25rem}
+h1{font-size:2rem;margin:.5rem 0}h2{font-size:1.15rem;margin:0}p{margin:.65rem 0 1rem}
+section{margin:1rem 0;padding:1.25rem;border:1px solid GrayText;border-radius:1rem}
+button,a,input{font:inherit}button{cursor:pointer;padding:.65rem .95rem;border-radius:.65rem}
+button:disabled{opacity:.5;cursor:default}input{width:100%;box-sizing:border-box;padding:.6rem}
+label{display:block;margin:.75rem 0 .25rem}summary{cursor:pointer}
+.actions{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center;margin-top:.7rem}
+.session{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.85rem}
+[hidden]{display:none!important}
+</style></head>
+<body><main>
+<strong>RDPMonitor</strong>
+<h1>Pair phone</h1>
+<p id="server"></p>
+<section id="login"><h2>Verify your identity</h2><p id="loginDescription">Checking your owner session.</p>
+<div id="passkeyLogin" hidden>
+<button id="passkeyBtn">Sign in with passkey</button>
+<details><summary>Register a passkey</summary>
+<label for="passkeyLabel">Device name</label><input id="passkeyLabel" type="text" maxlength="60" autocomplete="off" value="Windows owner">
+<button id="registerPasskeyBtn">Create passkey</button></details>
+<p id="passkeyStatus" role="status"></p><p id="loginErr" role="alert"></p></div></section>
+<section id="pairing" hidden><h2>Connect your Android device</h2>
+<form id="approveCode">
+<p>Enter the pairing code shown in RDPMonitor on your Android device to grant monitoring access.</p>
+<label for="pairingCode">Pairing code</label>
+<input id="pairingCode" type="text" required maxlength="9" placeholder="ABCD-1234" autocomplete="off" autocapitalize="characters" spellcheck="false">
+<div class="actions"><button id="approve" type="submit">Approve pairing</button></div>
+<p id="codeStatus" role="status"></p><p id="codeError" role="alert"></p>
+</form>
+<details>
+<summary>Pair with a link</summary>
+<p>Create a one-time link for monitoring access. The link is valid for five minutes.</p>
+<button id="issue">Create pairing link</button>
+<div id="invite" hidden>
+<label for="link">One-time pairing link</label><input id="link" readonly autocomplete="off" spellcheck="false">
+<div class="actions"><button id="copy">Copy link</button><a id="open">Open in RDPMonitor</a></div>
+<p>On your phone, open the link and confirm the server name. If your phone opens the link as text, copy it and choose Paste pairing link in RDPMonitor.</p>
+</div>
+<p id="status" role="status"></p>
+</details>
+</section>
+<section id="management" hidden><h2>Active app sessions for this passkey</h2>
+<button id="refresh">Refresh sessions</button><div id="sessions"></div></section>
+<p id="error" role="alert"></p>
+</main><script src="/assets/passkeys.js"></script><script>
+'use strict';
+const el = id => document.getElementById(id);
+let csrf = '', timer = null;
+el('server').textContent = location.hostname;
+async function authRequest(path, options) {
+    const response = await fetch(path, {credentials: 'same-origin', cache: 'no-store', ...options});
+    return {response, data: await response.json()};
+}
+async function checked(path, body) {
+    const options = body === undefined ? {} : {method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: JSON.stringify(body)};
+    const {response, data} = await authRequest(path, options);
+    if (!response.ok) throw new Error(data.error || 'The server request failed.');
+    return data;
+}
+function clearInvite() {
+    clearTimeout(timer);
+    timer = null;
+    el('link').value = '';
+    el('open').removeAttribute('href');
+    el('invite').hidden = true;
+    el('issue').disabled = false;
+}
+function showFailure(error) { el('error').textContent = error.message || 'The request failed.'; }
+async function sessions() {
+    const result = await checked('/api/mobile/v1/sessions');
+    const list = el('sessions');
+    list.replaceChildren();
+    if (!result.items.length) list.textContent = 'No active app sessions.';
+    for (const session of result.items) {
+        const row = document.createElement('div');
+        row.className = 'session';
+        const label = document.createElement('span');
+        label.textContent = new Date(session.created * 1000).toLocaleString() +
+            (session.scope === 'administration' ? ' / Administration' : ' / Monitoring');
+        const button = document.createElement('button');
+        button.textContent = 'Revoke';
+        button.onclick = async () => {
+            if (!window.confirm('Disconnect this Android session?')) return;
+            button.disabled = true;
+            try { await checked('/api/mobile/v1/revoke', {id: session.id}); await sessions(); }
+            catch (error) { showFailure(error); button.disabled = false; }
+        };
+        row.append(label, button);
+        list.append(row);
+    }
+}
+async function enterSession(data) {
+    csrf = data.csrf;
+    el('login').hidden = true;
+    el('pairing').hidden = el('management').hidden = false;
+    try { await sessions(); } catch (error) { showFailure(error); }
+}
+el('approveCode').onsubmit = async event => {
+    event.preventDefault();
+    const input = el('pairingCode'), button = el('approve');
+    const confirmation_code = input.value.trim().toUpperCase();
+    el('codeStatus').textContent = el('codeError').textContent = '';
+    if (!/^[0-9A-F]{4}-[0-9A-F]{4}$/.test(confirmation_code)) {
+        el('codeError').textContent = 'Enter the code in the format ABCD-1234.';
+        input.focus();
+        return;
+    }
+    if (button.disabled) return;
+    button.disabled = true;
+    input.readOnly = true;
+    try {
+        await checked('/api/mobile/v1/code/approve', {confirmation_code});
+        input.value = '';
+        el('codeStatus').textContent = 'Pairing approved. Return to RDPMonitor on your phone.';
+    } catch (error) {
+        el('codeError').textContent = error.message || 'Pairing approval failed.';
+    } finally {
+        input.readOnly = false;
+        button.disabled = false;
+    }
+};
+el('issue').onclick = async () => {
+    el('issue').disabled = true;
+    el('error').textContent = '';
+    try {
+        const data = await checked('/api/mobile/v1/invitations', {});
+        if (!/^[a-z0-9.-]{1,253}$/.test(location.hostname) ||
+            !/^[A-Za-z0-9_-]{43}$/.test(data.invitation) ||
+            !Number.isInteger(data.expires_in) || data.expires_in < 1 || data.expires_in > 300)
+            throw new Error('The server returned an invalid invitation.');
+        const link = 'io.github.mans230.rdpmonitor://pair/confirm?host=' + location.hostname + '&invite=' + data.invitation;
+        el('link').value = link;
+        el('open').href = link;
+        el('invite').hidden = false;
+        el('status').textContent = 'Link ready. Share it directly with your phone.';
+        timer = setTimeout(() => {
+            clearInvite();
+            el('status').textContent = 'The link expired. Create a new one to try again.';
+        }, data.expires_in * 1000);
+    } catch (error) { clearInvite(); showFailure(error); }
+};
+el('copy').onclick = async () => {
+    try {
+        await navigator.clipboard.writeText(el('link').value);
+        el('status').textContent = 'Link copied.';
+    } catch (_) {
+        el('link').focus();
+        el('link').select();
+        el('status').textContent = 'Copy the selected link.';
+    }
+};
+el('refresh').onclick = () => sessions().catch(showFailure);
+window.addEventListener('pagehide', clearInvite);
+(async () => {
+    try {
+        const {response, data} = await authRequest('/api/session');
+        if (response.ok && data.ok) await enterSession(data);
+        else await configurePasskeys({authRequest, enterSession});
+    } catch (error) { showFailure(error); }
+})();
+</script></body></html>

@@ -3608,9 +3608,21 @@ def _dispatch_panel(action, args):
     return False, "unknown action"
 
 
+def _discard_interrupted_panel_claims():
+    # The monitor owns this mailbox. At startup, claims left by its previous
+    # process cannot safely be replayed because their effects may have landed.
+    for name in os.listdir(MONITOR_CONTROL_DIR):
+        if re.fullmatch(r"request(?:-[a-f0-9]{32})?\.json\.processing", name):
+            try:
+                os.remove(os.path.join(MONITOR_CONTROL_DIR, name))
+            except OSError:
+                pass
+
+
 def monitor_control_loop():
     """Execute panel requests (RDP security) in the monitor process."""
     os.makedirs(MONITOR_CONTROL_DIR, exist_ok=True)
+    _discard_interrupted_panel_claims()
     from concurrent.futures import ThreadPoolExecutor
     reads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="panel-read")
     writes = ThreadPoolExecutor(max_workers=1, thread_name_prefix="panel-write")
@@ -3630,8 +3642,17 @@ def monitor_control_loop():
                     os.replace(path, claimed)
                 except OSError:
                     continue
-                with open(claimed, encoding="utf-8") as stream:
-                    req = json.load(stream)
+                try:
+                    with open(claimed, encoding="utf-8") as stream:
+                        req = json.load(stream)
+                    if not isinstance(req, dict) or not isinstance(req.get("args") or {}, dict):
+                        raise ValueError("Invalid panel request")
+                except (OSError, ValueError):
+                    try:
+                        os.remove(claimed)
+                    except OSError:
+                        pass
+                    continue
                 pool = reads if _panel_read_request(req) else writes
                 pending.add(pool.submit(_process_panel_request, req, claimed))
             if not os.path.isfile(MONITOR_REQUEST):

@@ -19,6 +19,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.airbnb.lottie.compose.*
 import io.github.mans230.rdpmonitor.R
 import io.github.mans230.rdpmonitor.ui.theme.*
@@ -64,14 +67,19 @@ fun Modifier.motionClickable(enabled: Boolean = true, onClickLabel: String? = nu
 }
 
 /** Keep one mounted destination: outgoing screens cannot repeat data effects or accept stale taps. */
-@Composable fun pageMotion(key: Any?): Modifier {
+@Composable fun pageMotion(key: Any?, fade: Boolean = true): Modifier {
     val progress = remember { Animatable(1f) }
     val motion = LocalMotionEnabled.current
     LaunchedEffect(key, motion) {
-        if (motion) { progress.snapTo(0f); progress.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
-        else progress.snapTo(1f)
+        if (motion) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+        } else progress.snapTo(1f)
     }
-    return Modifier.graphicsLayer { alpha = progress.value; translationY = (1 - progress.value) * 10.dp.toPx() }
+    return Modifier.graphicsLayer {
+        alpha = if (fade) .90f + .10f * progress.value else 1f
+        translationY = (1 - progress.value) * 5.dp.toPx()
+    }
 }
 
 @Composable fun MotionButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
@@ -83,7 +91,8 @@ fun Modifier.motionClickable(enabled: Boolean = true, onClickLabel: String? = nu
 @Composable fun LoadingPage(title: String, detail: String) {
     val composition by rememberLottieComposition(LottieCompositionSpec.RawRes(R.raw.connection_pulse))
     val motion = LocalMotionEnabled.current
-    val progress by animateLottieCompositionAsState(composition, isPlaying = motion,
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val progress by animateLottieCompositionAsState(composition, isPlaying = motion && lifecycle.isAtLeast(Lifecycle.State.STARTED),
         iterations = LottieConstants.IterateForever)
     Surface(color = Ground, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {

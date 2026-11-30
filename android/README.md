@@ -28,6 +28,22 @@ is checked with normal certificate validation. Saved addresses contain no bot
 tokens. **Open secure web panel** uses the external browser and the existing
 Passkey / Telegram owner approval flow.
 
+## Pair from Windows
+
+1. On a private server with mobile pairing enabled, open **Pair Phone.cmd** from
+   a source checkout, or run `python rdp_suite.py pair-phone` from the installed suite.
+   This opens the private pairing page. Sign in with an approved owner passkey
+   if prompted.
+2. Select **Create pairing link** and open the one-time link on your Android
+   device. If needed, copy it on Android and choose **Paste pairing link** on
+   the app's Connect server screen. Keep Tailscale connected.
+3. Select **Connect** in the app after checking the server name. The owner can
+   revoke a session on the pairing page from the same passkey that issued it.
+
+Links expire after five minutes and grant monitoring only. Administration
+continues to require its own browser consent. The manual server-address flow
+also remains available.
+
 ## Implemented
 
 - Private server profiles, health checks, connection feedback and deletion.
@@ -37,6 +53,42 @@ Passkey / Telegram owner approval flow.
   Commands, Updates and Access workflow outlines.
 - Foreground-only polling and retention of previous readings on refresh failure.
 - Keystore-encrypted native session storage and a tested PKCE callback boundary.
+
+For code pairing, enter the private server address in Android and select
+**Connect server**. Open **Pair Phone** on Windows, sign in with the owner's
+passkey, and enter the code shown on the phone. Android completes monitoring
+sign-in when the owner approves. The code is valid for up to five minutes.
+Use browser approval for administration access.
+
+On Windows, run `python rdp_suite.py bridge-check` to check the private HTTPS
+route and running pairing configuration without opening a browser. The suite's
+`status` command now reports queued notification counts and the oldest pending
+item without exposing notification text or recipients.
+
+## Application monitoring
+
+On a compatible server, **Activity > Apps** shows Windows icons when they are
+available and opens each executable group's live readings and past 24 hours of
+CPU and working-set memory. The Windows panel records up to 60 advertised
+groups each minute even when Android is closed. Missing samples appear as
+gaps. Android loads app history and icons on demand. Live Activity refreshes
+roughly every two seconds in the foreground on a healthy connection.
+
+## Server files and desktop
+
+Open **Server files** from **More** or **Network & bandwidth**. The Windows
+owner must enable and prepare the dedicated transfer folder. See the
+[Windows transfer setup](../webconsole/README.md). Android can show
+read-only access when the owner enables downloads for monitoring sessions.
+Uploading requires administration approval. Use Android's file picker to
+select the source or save location. Keep the screen open to resume after a
+network interruption. The current version keeps transfer progress in the
+current app screen and session.
+
+Under **More > RDP & users**, an administration session can open Windows App
+using the selected private host and its reported RDP port, or copy that
+address to use manually. Windows App still verifies the Windows sign-in and
+the host's Remote Desktop access policy.
 
 ## Current limits
 

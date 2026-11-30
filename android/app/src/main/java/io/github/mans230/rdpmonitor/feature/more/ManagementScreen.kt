@@ -138,6 +138,10 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
     if (state.documentLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Signal)
     val controls = if (state.administration && state.connected && !state.demo && !state.actionBusy) edit else null
     fun document(path: String) = if (state.demo) DemoDocuments.at(path) else state.documents[path]
+    if (feature == Feature.RdpAccess && !state.demo && state.connected && state.administration) {
+        val port = (document("/api/rdp") as? JsonObject)?.get("port")?.let { (it as? JsonPrimitive)?.intOrNull }
+        DesktopHandoff(state.selected?.origin, port)
+    }
     if (feature == Feature.Backups) {
         documents.forEach { (_, path) -> state.documentErrors[path]?.let { Notice(it, warning = true) } }
         BackupWorkspace(document("/api/backup"), document("/api/setup"), state.administration && state.connected && !state.demo && !state.actionBusy,

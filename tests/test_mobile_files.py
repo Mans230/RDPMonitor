@@ -1,0 +1,239 @@
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+from urllib.parse import urlencode
+
+
+@unittest.skipUnless(os.name == "nt", "Windows transfer handles")
+class MobileFilesTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, {"RDPWC_NO_INIT": "1"}))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "webconsole"))
+        self.addCleanup(sys.path.remove, sys.path[0])
+        import RDPWebConsole as wc
+        self.wc = wc
+        from mobile_files import MobileFiles
+
+        workspace = Path(__file__).resolve().parents[1] / "test-runtime"
+        workspace.mkdir(exist_ok=True)
+        self.temp = self.enterContext(tempfile.TemporaryDirectory(dir=workspace))
+        self.root = Path(self.temp) / "mobile-transfers"
+        self.root.mkdir()
+        self.now = 100
+        self.files = MobileFiles(self.temp, clock=lambda: self.now)
+        self.addCleanup(self.files.close)
+        self.origin = "https://files.tail.ts.net"
+        self.addr = "100.64.1.2"
+        self.state = dict(auth_mode="passkey", trusted_proxy_origin=self.origin,
+                          passkey_origin=self.origin, mobile_files_enabled=True)
+        self.enterContext(mock.patch.multiple(wc, STATE=self.state, BIND="127.0.0.1",
+                                              _mobile_files=self.files, _sessions={}, USAGE_FILE=str(Path(self.temp) / "usage.jsonl")))
+        self.passkeys = self.enterContext(mock.patch.object(wc, "passkey_store"))
+        self.store = self.passkeys.return_value
+        self.store.active.return_value = True
+        self.server = wc.LimitedThreadingHTTPServer(("127.0.0.1", 0), wc.Handler)
+        thread = threading.Thread(target=self.server.serve_forever)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+        self.owner = wc.create_session(self.addr, credential_hash="passkey:owner")
+        self.base = "/api/files/v1/"
+
+    def request(self, method, route, body=None, session=None, headers=None, raw=False):
+        sid, csrf = session if session is not None else self.owner
+        request_headers = {"Host": "files.tail.ts.net", "X-Forwarded-Proto": "https",
+                           "X-Forwarded-For": self.addr, "Origin": self.origin,
+                           "Cookie": "rdpwc_session=" + sid, "X-CSRF-Token": csrf}
+        request_headers.update(headers or {})
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=5)
+        try:
+            conn.request(method, self.base + route, json.dumps(body) if isinstance(body, dict)
+                         else body, request_headers)
+            response = conn.getresponse()
+            data = response.read()
+            return response.status, response.headers, data if raw else json.loads(data)
+        finally:
+            conn.close()
+
+    def start(self, name="result.txt", size=6, path="", **kwargs):
+        return self.request("POST", "uploads", dict(root="transfer", path=path, name=name,
+                                                    size=size), **kwargs)
+
+    def put(self, upload, offset, data, **kwargs):
+        headers = {"X-RDP-Offset": str(offset)} | kwargs.pop("headers", {})
+        return self.request("PUT", "uploads/" + upload, data, headers=headers, **kwargs)
+
+    def test_feature_gate_and_scopes(self):
+        self.state["mobile_files_enabled"] = False
+        self.assertEqual(self.request("GET", "roots")[0], 404)
+        self.state["mobile_files_enabled"] = True
+        self.state["mobile_test_runner"] = True
+        self.assertEqual(self.request("GET", "roots")[0], 404)
+        del self.state["mobile_test_runner"]
+        self.assertEqual(self.request("GET", "roots", headers={"Cookie": ""})[0], 401)
+        operator = self.wc.create_session(self.addr, "operator:test", "passkey:operator")
+        self.assertEqual(self.request("GET", "roots", session=operator)[0], 403)
+        monitor = self.wc.create_session(self.addr, credential_hash="passkey:owner", mobile=True)
+        self.assertEqual(self.request("GET", "roots", session=monitor)[0], 403)
+        self.state["mobile_files_monitoring_read"] = True
+        status, _, info = self.request("GET", "roots", session=monitor)
+        self.assertEqual(status, 200)
+        self.assertFalse(info["roots"][0]["can_upload"])
+        self.assertLessEqual(info["chunk_bytes"], 1048576)
+        self.assertEqual(self.start(session=monitor)[0], 403)
+        upload = self.start()[2]["id"]
+        self.assertEqual(self.request("GET", "uploads/" + upload, session=monitor)[0], 403)
+        self.assertEqual(self.put(upload, 0, b"abcdef", session=monitor)[0], 403)
+        admin = self.wc.create_session(self.addr, credential_hash="passkey:owner", mobile=True,
+                                  mobile_scope="administration")
+        self.assertTrue(self.request("GET", "roots", session=admin)[2]["roots"][0]["can_upload"])
+        self.assertEqual(self.start(headers={"Origin": "https://other.invalid"})[0], 404)
+        self.assertEqual(self.start(headers={"X-CSRF-Token": ""})[0], 403)
+        self.store.active.return_value = False
+        self.assertEqual(self.request("GET", "roots", session=admin)[0], 401)
+
+    def test_verified_owner_passkey_and_revocation(self):
+        from passkey_auth import Passkeys
+        from test_passkey_auth import Authenticator
+
+        store = Passkeys(Path(self.temp) / "keys.db", self.origin)
+        self.passkeys.return_value = store
+        authenticator = Authenticator(self.origin)
+        options, nonce = store.begin("register", self.addr)
+        result = store.complete("register", nonce, self.addr, authenticator.response(options, True))
+        fingerprint = store.approve(result["pending_id"])
+        options, nonce = store.begin("login", self.addr)
+        result = store.complete("login", nonce, self.addr, authenticator.response(options))
+        owner = self.wc.create_session(self.addr, **result)
+        self.assertEqual(self.request("GET", "roots", session=owner)[0], 200)
+        upload = self.start(session=owner)[2]["id"]
+        store.revoke(fingerprint)
+        self.assertEqual(self.put(upload, 0, b"abcdef", session=owner)[0], 401)
+        self.assertFalse((self.root / "result.txt").exists())
+
+    def test_confined_paths_listing_and_missing_root(self):
+        (self.root / "sub").mkdir()
+        (self.root / "sub" / "own.txt").write_bytes(b"inside")
+        other = Path(self.temp) / "elsewhere.txt"
+        other.write_bytes(b"outside")
+        os.link(other, self.root / "linked.txt")
+        junction = self.root / "external"
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(junction), str(self.root.parent)],
+                       check=True, capture_output=True)
+        from mobile_files import FilesError, MobileFiles
+        with self.assertRaises(FilesError) as rejected:
+            MobileFiles(junction).roots(True)
+        self.assertEqual(rejected.exception.status, 404)
+        status, _, listing = self.request("GET", "list?root=transfer&path=")
+        self.assertEqual(status, 200)
+        self.assertEqual(listing["entries"],
+                         [dict(name="sub", path="sub", kind="folder", size=None, etag=None)])
+        for path in ("../elsewhere.txt", "sub/../linked.txt", "external/elsewhere.txt",
+                     "linked.txt", "sub/own.txt:stream", "sub/own.txt.", "CON.txt", "sub\\own.txt"):
+            route = "download?" + urlencode(dict(root="transfer", path=path))
+            self.assertIn(self.request("GET", route)[0], (400, 404))
+        self.assertEqual(self.request("GET", "list?root=other&path=")[0], 404)
+        self.root.rename(self.root.with_name("moved"))
+        self.assertEqual(self.request("GET", "roots")[0], 404)
+
+    def test_list_cursor_and_encoded_file_names(self):
+        names = [f"file-{index:03}.txt" for index in range(101)] + ["plus + name.txt"]
+        for name in names:
+            (self.root / name).write_bytes(b"file")
+        route = "list?root=transfer&path="
+        first = self.request("GET", route)[2]
+        second = self.request("GET", route + "&" + urlencode({"cursor": first["next_cursor"]}))[2]
+        self.assertEqual([row["name"] for row in first["entries"] + second["entries"]], names)
+        self.assertIsNone(second["next_cursor"])
+        self.assertEqual(self.request("GET", "download?" +
+                                      urlencode({"root": "transfer", "path": names[-1]}), raw=True)[2],
+                         b"file")
+
+    def test_upload_to_existing_subfolder_and_directory_replacement(self):
+        folder = self.root / "sub"
+        folder.mkdir()
+        upload = self.start(path="sub")[2]["id"]
+        folder.rename(self.root / "original")
+        folder.mkdir()
+        self.assertEqual(self.put(upload, 0, b"abcdef")[0], 409)
+        self.assertFalse((folder / "result.txt").exists())
+        upload = self.start(path="sub")[2]["id"]
+        self.assertEqual(self.put(upload, 0, b"abcdef")[0], 200)
+        self.assertEqual((folder / "result.txt").read_bytes(), b"abcdef")
+
+    def test_download_ranges_and_strong_validator(self):
+        (self.root / "test.bin").write_bytes(b"abcdef")
+        route = "download?root=transfer&path=test.bin"
+        status, headers, data = self.request("GET", route, raw=True)
+        self.assertEqual((status, data, headers["Content-Length"]), (200, b"abcdef", "6"))
+        tag = headers["ETag"]
+        self.assertRegex(tag, '^"[^"]+"$')
+        status, headers, data = self.request("GET", route,
+                                             headers={"Range": "bytes=2-", "If-Match": tag}, raw=True)
+        self.assertEqual((status, data), (206, b"cdef"))
+        self.assertEqual(headers["Content-Range"], "bytes 2-5/6")
+        self.assertEqual(headers["Content-Length"], "4")
+        self.assertEqual(self.request("GET", route, headers={"Range": "bytes=6-"})[1]
+                         ["Content-Range"], "bytes */6")
+        self.assertEqual(self.request("GET", route, headers={"If-Match": "W/" + tag})[0], 412)
+        (self.root / "test.bin").write_bytes(b"fedcba")
+        self.assertEqual(self.request("GET", route, headers={"If-Match": tag})[0], 412)
+
+    def test_download_rejects_files_over_the_advertised_limit(self):
+        (self.root / "large.bin").write_bytes(b"abcdef")
+        with mock.patch.object(self.wc.mobile_files, "MAX_BYTES", 5):
+            self.assertEqual(self.request("GET", "download?root=transfer&path=large.bin")[0], 413)
+
+    def test_upload_resume_and_session_isolation(self):
+        status, _, created = self.start()
+        self.assertEqual(status, 201)
+        upload = created["id"]
+        self.assertEqual(created, {"id": upload, "offset": 0, "complete": False})
+        self.assertEqual(self.put(upload, 0, b"abc")[2], {"offset": 3, "complete": False})
+        self.assertFalse((self.root / "result.txt").exists())
+        self.assertEqual(self.put(upload, 0, b"abc")[0], 409)
+        self.assertEqual(self.put(upload, 3, b"def", headers={"Transfer-Encoding": "chunked"})[0], 400)
+        self.assertEqual(self.put(upload, 3, b"def", headers={"X-RDP-Offset": "+3"})[0], 400)
+        self.assertEqual(self.put(upload, 3, b"defg")[0], 409)
+        other = self.wc.create_session(self.addr, credential_hash="passkey:owner")
+        self.assertEqual(self.request("GET", "uploads/" + upload, session=other)[0], 404)
+        self.assertEqual(self.put(upload, 3, b"def", session=other)[0], 404)
+        self.assertEqual(self.request("GET", "uploads/" + upload)[2]["offset"], 3)
+        self.assertEqual(self.put(upload, 3, b"def")[2], {"offset": 6, "complete": True})
+        self.assertEqual((self.root / "result.txt").read_bytes(), b"abcdef")
+        self.assertEqual(self.request("GET", "uploads/" + upload)[2],
+                         {"offset": 6, "complete": True})
+
+    def test_no_overwrites_empty_files_and_expiry(self):
+        first = self.start(size=1)[2]["id"]
+        second = self.start(size=1)[2]["id"]
+        results = []
+        contenders = [threading.Thread(target=lambda upload=upload:
+                      results.append(self.put(upload, 0, b"x")[0]))
+                      for upload in (first, second)]
+        for thread in contenders:
+            thread.start()
+        for thread in contenders:
+            thread.join()
+        self.assertCountEqual(results, [200, 409])
+        self.assertEqual(self.start()[0], 409)
+        self.assertEqual(self.start(name="empty.txt", size=0)[2]["complete"], True)
+        stale = self.start(name="abandoned.txt")[2]["id"]
+        self.assertEqual(self.put(stale, 0, b"abc")[0], 200)
+        self.now += 3600
+        self.files.expire()
+        self.assertEqual(self.request("GET", "uploads/" + stale)[0], 404)
+        self.assertCountEqual([path.name for path in self.root.iterdir()],
+                              ["result.txt", "empty.txt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

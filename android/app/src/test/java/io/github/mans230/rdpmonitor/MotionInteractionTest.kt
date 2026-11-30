@@ -63,7 +63,7 @@ class MotionInteractionTest {
         check(end > start + 50f)
         check(middle > start && middle < end) { "The selection capsule must interpolate rather than jump." }
         ui.mainClock.autoAdvance = true
-        listOf("Protect", "More", "Overview", "Backups").forEach { ui.onNodeWithText(it).performClick() }
+        listOf("Protection", "More", "Overview", "Backups").forEach { ui.onNodeWithText(it).performClick() }
         ui.runOnIdle { check(selected == Feature.Backups); check(destination == Destination.More) }
         ui.onNodeWithText("Backups").assertIsSelected()
     }
@@ -73,8 +73,8 @@ class MotionInteractionTest {
         ui.setContent { RdpTheme { CompositionLocalProvider(LocalMotionEnabled provides false) {
             FunctionDock(selected, Destination.Overview, { selected = null }, { selected = it }, {})
         } } }
-        ui.onNodeWithText("Protect").performClick()
-        ui.onNodeWithText("Protect").assertIsSelected()
+        ui.onNodeWithText("Protection").performClick()
+        ui.onNodeWithText("Protection").assertIsSelected()
         ui.runOnIdle { check(selected == Feature.Protection) }
     }
 

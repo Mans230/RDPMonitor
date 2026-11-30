@@ -6,6 +6,7 @@ features need an interactive session; monitoring and panel access do not.
 """
 import ctypes
 import json
+import math
 import os
 import secrets
 import subprocess
@@ -310,8 +311,38 @@ def _webconsole_endpoint():
             os.environ.get("RDPWC_TLS_CERT", state.get("tls_cert", "")))
 
 
+def _notification_backlog(now):
+    result = {}
+    for kind, file_name, row_sizes, capacity in (
+        ("alerts", "alert_queue.json", (3,), 500),
+        ("files", "file_queue.json", (5, 6), 50),
+    ):
+        try:
+            with open(os.path.join(ROOT, file_name), "rb") as stream:
+                raw = stream.read(4 * 1024 * 1024 + 1)
+            rows = json.loads(raw) if len(raw) <= 4 * 1024 * 1024 else None
+            if not isinstance(rows, list) or len(rows) > capacity:
+                raise ValueError("Invalid queue")
+            timestamps = []
+            for row in rows:
+                if not isinstance(row, list) or len(row) not in row_sizes:
+                    raise ValueError("Invalid queue record")
+                timestamp = float(row[0])
+                if not math.isfinite(timestamp):
+                    raise ValueError("Invalid timestamp")
+                timestamps.append(timestamp)
+            ages = [max(0, now - timestamp) for timestamp in timestamps]
+            pending = [age for age in ages if age <= 86_400]
+            result[kind] = {"pending": len(pending), "expired": len(ages) - len(pending),
+                            "oldest_pending_seconds": int(max(pending)) if pending else None}
+        except (OSError, ValueError, TypeError, OverflowError):
+            result[kind] = {"state": "unavailable"}
+    return result
+
+
 def print_status():
-    result = {"webconsole": False, "backup": backup_status()}
+    result = {"webconsole": False, "backup": backup_status(),
+              "notification_backlog": _notification_backlog(time.time())}
     try:
         url, cert = _webconsole_endpoint()
         context = ssl.create_default_context(cafile=cert or None) if url.startswith("https:") else None
@@ -384,6 +415,9 @@ def main():
         print_status(); return 0
     if command == "backup-now":
         print("Backup request queued: " + request_backup()); return 0
+    if command in {"bridge-check", "pair-phone"}:
+        from pair_phone import main as pair_phone_main
+        return pair_phone_main(["--check"] if command == "bridge-check" else [])
     if command == "backup-status":
         print(json.dumps(backup_status(), indent=2)); return 0
     if command == "open":
@@ -443,7 +477,7 @@ def main():
         cleanup_ok = _run_monitor_cleanup()
         webconsole_ok = _run_webconsole_uninstall()
         return 0 if cleanup_ok and webconsole_ok else 1
-    print("Usage: rdp_suite.py status|open|backup-now|backup-status|backup-gui|"
+    print("Usage: rdp_suite.py status|open|bridge-check|pair-phone|backup-now|backup-status|backup-gui|"
           "restore-list|restore|drill|install|uninstall")
     return 2
 

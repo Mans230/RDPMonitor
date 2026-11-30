@@ -8,13 +8,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.mans230.rdpmonitor.core.model.Snapshot
+import io.github.mans230.rdpmonitor.feature.overview.LiveTransferRates
+import io.github.mans230.rdpmonitor.feature.more.DirectoryRow
 import io.github.mans230.rdpmonitor.core.model.Traffic
 import io.github.mans230.rdpmonitor.ui.components.*
 import io.github.mans230.rdpmonitor.ui.theme.*
 
-@Composable fun BandwidthScreen(traffic: Traffic?) {
+@Composable fun BandwidthScreen(traffic: Traffic?, snapshot: Snapshot? = null, onFiles: (() -> Unit)? = null) {
     val ink = Signal; val rule = Rule
     PageTitle("Bandwidth", "Machine-wide traffic, with an explicit accounting window.")
+    snapshot?.let {
+        Section("Current host traffic") { LiveTransferRates(it) }
+    }
+    onFiles?.let { CossPanel(inset = 14.dp) { DirectoryRow("Server files", onClick = it) } }
     if (traffic == null) { Notice("No bandwidth accounting has been received for this server. No usage totals are estimated."); return }
     if (traffic.days.isEmpty()) { Notice("No accounting records have been collected yet. Usage is unknown."); return }
     val chartDays = traffic.days.takeLast(14)

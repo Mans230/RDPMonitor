@@ -4,60 +4,108 @@ import io.github.mans230.rdpmonitor.core.model.*
 import io.github.mans230.rdpmonitor.core.security.*
 import io.github.mans230.rdpmonitor.data.SnapshotDecoder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class ServerHealth(val pairingAvailable: Boolean)
 data class PairingLaunch(val pending: PendingPairing, val url: String)
+internal class ShortCodePairing(
+    val pending: PendingPairing,
+    val requestId: String,
+    val confirmationCode: String,
+    val expiresIn: Int,
+)
 
 class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
     .followRedirects(false).followSslRedirects(false).readTimeout(330, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS).build()) {
     private data class Reply(val status: Int, val body: String, val cookies: List<String>)
-    private fun request(origin: String, path: String, body: JsonObject? = null, session: AppSession? = null): Reply {
+    private fun builder(origin: String, path: String, session: AppSession?, mutation: Boolean = false): Request.Builder {
         val canonical = PrivateOrigin.parse(origin)
         require(path.startsWith("/api/") || path == "/health")
         if (session != null) require(session.origin == canonical && session.expiresAt > System.currentTimeMillis()) { "Sign in again." }
-        val request = Request.Builder().url(canonical + path).header("Accept", "application/json")
+        val builder = Request.Builder().url(canonical + path).header("Accept", "application/json")
             .header("User-Agent", "RDPMonitor-Android/0.1")
-        session?.let { request.header("Cookie", it.cookie) }
-        body?.let {
-            request.header("Origin", canonical)
-            session?.let { active -> request.header("X-CSRF-Token", active.csrf) }
-            request.post(it.toString().toRequestBody("application/json".toMediaType()))
+        session?.let { builder.header("Cookie", it.cookie) }
+        if (mutation) {
+            builder.header("Origin", canonical)
+            session?.let { builder.header("X-CSRF-Token", it.csrf) }
         }
+        return builder
+    }
+
+    private fun request(origin: String, path: String, body: JsonObject? = null, session: AppSession? = null): Reply {
+        val request = builder(origin, path, session, mutation = body != null)
+        body?.let { request.post(it.toString().toRequestBody("application/json".toMediaType())) }
         val call = client.newCall(request.build())
         if (path == "/api/action") {
             call.timeout().timeout(330, TimeUnit.SECONDS)
         } else if (path.startsWith("/api/diag") || path == "/api/setup") {
             call.timeout().timeout(180, TimeUnit.SECONDS)
         }
-        return call.execute().use { response ->
-            val output = ByteArrayOutputStream()
-            response.body?.byteStream()?.use { stream ->
-                val buffer = ByteArray(4096)
-                while (true) {
-                    val count = stream.read(buffer)
-                    if (count < 0) { break }
-                    require(output.size() + count <= 2 * 1024 * 1024) { "Server response is too large." }
-                    output.write(buffer, 0, count)
-                }
-            }
-            Reply(response.code, output.toString("UTF-8"), response.headers.values("Set-Cookie"))
-        }
+        return call.execute().use(::readReply)
     }
-    private suspend fun <T> safe(block: () -> DataResult<T>): DataResult<T> = withContext(Dispatchers.IO) {
+
+    private fun readReply(response: Response): Reply {
+        val output = ByteArrayOutputStream()
+        response.body?.byteStream()?.use { stream ->
+            val buffer = ByteArray(4096)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                require(output.size() + count <= 2 * 1024 * 1024) { "Server response is too large." }
+                output.write(buffer, 0, count)
+            }
+        }
+        return Reply(response.code, output.toString("UTF-8"), response.headers.values("Set-Cookie"))
+    }
+
+    private suspend fun shortCodeRequest(origin: String, path: String, body: JsonObject): Reply =
+        suspendCancellableCoroutine { continuation ->
+            val request = builder(origin, path, session = null, mutation = true)
+                .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+
+                override fun onResponse(call: Call, response: Response) {
+                    val reply = try {
+                        response.use(::readReply)
+                    } catch (error: Exception) {
+                        continuation.resumeWithException(error)
+                        return
+                    }
+                    continuation.resume(reply)
+                }
+            })
+        }
+
+    private suspend fun <T> safe(block: suspend () -> DataResult<T>): DataResult<T> = withContext(Dispatchers.IO) {
         try { block() } catch (e: Exception) {
             when (e) {
                 is kotlinx.coroutines.CancellationException -> throw e
                 is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException ->
                     DataResult.Failed("Cannot reach this server. Connect Tailscale on this device and check the private address.")
-                is javax.net.ssl.SSLException -> DataResult.Failed("The HTTPS certificate could not be verified. Check the server address and device time.")
+                is javax.net.ssl.SSLException -> DataResult.Failed("Private HTTPS failed. Run bridge-check on Windows to verify the Tailscale Serve route and certificate.")
                 else -> DataResult.Failed("The server request could not be completed. Check the connection and retry.")
             }
         }
@@ -86,6 +134,93 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
             DataResult.Ready(PairingLaunch(pending, PrivateOrigin.sameServerUrl(profile.origin, url)))
         } else DataResult.Failed("The server could not start app sign-in. Retry later.")
     }
+
+    internal suspend fun beginShortCodePairing(profile: ServerProfile): DataResult<ShortCodePairing> = safe {
+        val pending = BrowserPairing.create(profile.id, profile.origin, System.currentTimeMillis())
+        val reply = shortCodeRequest(profile.origin, "/api/mobile/v1/code/start", buildJsonObject {
+            put("code_challenge", BrowserPairing.challenge(pending.verifier))
+            put("code_challenge_method", "S256")
+            put("redirect_uri", BrowserPairing.REDIRECT)
+        })
+        when (reply.status) {
+            201 -> {
+                val data = Json.parseToJsonElement(reply.body).jsonObject
+                val requestId = data.getValue("request").jsonPrimitive
+                val code = data.getValue("confirmation_code").jsonPrimitive
+                val expiry = data.getValue("expires_in").jsonPrimitive
+                require(requestId.isString && requestId.content.matches(Regex("[A-Za-z0-9_-]{32,}")))
+                require(code.isString && code.content.matches(Regex("[0-9A-F]{4}-[0-9A-F]{4}")))
+                val seconds = expiry.intOrNull
+                require(!expiry.isString && seconds != null && seconds in 1..300)
+                DataResult.Ready(ShortCodePairing(pending, requestId.content, code.content, seconds))
+            }
+            404, 405, 501 -> DataResult.PairingUnavailable
+            429 -> DataResult.Failed("Too many pairing attempts. Wait a minute and try again.")
+            else -> DataResult.Failed("The server could not start code pairing. Try again or use browser approval.")
+        }
+    }
+
+    internal suspend fun shortCodeStatus(pairing: ShortCodePairing): DataResult<PairingCallback?> = safe {
+        val body = buildJsonObject {
+            put("request", pairing.requestId)
+            put("code_verifier", pairing.pending.verifier)
+        }
+        val path = "/api/mobile/v1/code/status"
+        val reply = try {
+            shortCodeRequest(pairing.pending.origin, path, body)
+        } catch (error: java.io.IOException) {
+            if (error is javax.net.ssl.SSLException) throw error
+            delay(300)
+            shortCodeRequest(pairing.pending.origin, path, body)
+        }
+        when (reply.status) {
+            200 -> {
+                val data = Json.parseToJsonElement(reply.body).jsonObject
+                when (data.getValue("status").jsonPrimitive.content) {
+                    "pending" -> DataResult.Ready(null)
+                    "approved" -> {
+                        val code = data.getValue("code").jsonPrimitive
+                        require(code.isString && code.content.matches(Regex("[A-Za-z0-9_-]{43}")))
+                        DataResult.Ready(PairingCallback(code.content, pairing.pending))
+                    }
+                    else -> DataResult.Failed("The code pairing response was invalid. Start again.")
+                }
+            }
+            403, 404, 410 -> DataResult.Failed("This pairing code expired or could not be verified. Connect again for a new code.")
+            429 -> DataResult.Failed("Too many pairing attempts. Wait a minute and try again.")
+            else -> DataResult.Failed("The server could not check code pairing. Start again.")
+        }
+    }
+
+    internal suspend fun claimInvitation(profile: ServerProfile, invite: PhoneInvitation): DataResult<AppSession> {
+        require(profile.origin == invite.origin)
+        val pending = BrowserPairing.create(profile.id, profile.origin, System.currentTimeMillis())
+        val result = safe<PairingCallback> {
+            val reply = request(profile.origin, "/api/mobile/v1/invitations/claim", buildJsonObject {
+                put("invitation", invite.token)
+                put("code_challenge", BrowserPairing.challenge(pending.verifier))
+                put("code_challenge_method", "S256")
+                put("redirect_uri", BrowserPairing.REDIRECT)
+            })
+            when (reply.status) {
+                201 -> {
+                    val code = Json.parseToJsonElement(reply.body).jsonObject["code"]?.jsonPrimitive?.content
+                    require(code != null && code.matches(Regex("[A-Za-z0-9_-]{43}")))
+                    DataResult.Ready(PairingCallback(code, pending))
+                }
+                404, 501 -> DataResult.PairingUnavailable
+                429 -> DataResult.Failed("The server is limiting pairing attempts. Wait a minute and reopen a fresh link.")
+                else -> DataResult.Failed("The pairing link was rejected or expired. Create a fresh link on Windows.")
+            }
+        }
+        return when (result) {
+            is DataResult.Ready -> exchange(result.value)
+            is DataResult.Failed -> result
+            DataResult.PairingUnavailable -> DataResult.PairingUnavailable
+            DataResult.SignInRequired -> DataResult.SignInRequired
+        }
+    }
+
     suspend fun exchange(callback: PairingCallback): DataResult<AppSession> = safe {
         val pending = callback.pending
         val reply = request(pending.origin, "/api/mobile/v1/exchange", buildJsonObject {
@@ -108,15 +243,188 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         val reply = request(profile.origin, "/api/stats", session = session)
         when (reply.status) {
             401, 403 -> DataResult.SignInRequired
-            200 -> {
-                val snapshot = SnapshotDecoder.decode(reply.body)
-                val history = runCatching { request(profile.origin, "/api/history", session = session) }.getOrNull()
-                DataResult.Ready(if (history?.status == 200)
-                    runCatching { SnapshotDecoder.withHistory(snapshot, history.body) }.getOrDefault(snapshot) else snapshot)
-            }
+            200 -> DataResult.Ready(SnapshotDecoder.decode(reply.body))
             else -> DataResult.Failed("Monitoring could not be refreshed. Previous readings have been retained.")
         }
     }
+
+    suspend fun resourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot): DataResult<List<ResourcePoint>> = safe {
+        val reply = request(profile.origin, "/api/history", session = session)
+        if (reply.status == 200) DataResult.Ready(SnapshotDecoder.withHistory(sample, reply.body).history)
+        else DataResult.Failed("Resource history is unavailable.")
+    }
+
+    suspend fun appHistory(profile: ServerProfile, session: AppSession, name: String): DataResult<List<AppHistoryPoint>> = safe {
+        val query = java.net.URLEncoder.encode(name, "UTF-8")
+        val reply = request(profile.origin, "/api/apps/history?app=$query", session = session)
+        when (reply.status) {
+            200 -> DataResult.Ready(SnapshotDecoder.appHistory(reply.body))
+            401 -> DataResult.SignInRequired
+            403, 404, 501 -> DataResult.PairingUnavailable
+            else -> DataResult.Failed("Application history could not be loaded. Try again.")
+        }
+    }
+    suspend fun appIcon(profile: ServerProfile, session: AppSession, name: String): DataResult<String?> = safe {
+        val query = java.net.URLEncoder.encode(name, "UTF-8")
+        val reply = request(profile.origin, "/api/apps/icon?app=$query", session = session)
+        when (reply.status) {
+            200 -> DataResult.Ready((Json.parseToJsonElement(reply.body).jsonObject["icon"] as? JsonPrimitive)
+                ?.contentOrNull?.takeIf { it.length in 4..21_848 })
+            403, 404, 501 -> DataResult.PairingUnavailable
+            401 -> DataResult.SignInRequired
+            else -> DataResult.Failed("The application icon is unavailable.")
+        }
+    }
+
+    internal inner class FilesConnection(
+        private val profile: ServerProfile,
+        private val session: () -> AppSession?,
+    ) {
+        private fun url(path: String, vararg query: Pair<String, String>) = "/api/files/v1/$path" +
+            query.joinToString("&", prefix = if (query.isEmpty()) "" else "?") { (key, value) ->
+                "$key=${URLEncoder.encode(value, "UTF-8")}"
+            }
+
+        private fun transferError(status: Int) = when (status) {
+            401 -> DataResult.SignInRequired
+            403 -> DataResult.Failed("This connection does not have permission for that file operation.")
+            404, 501 -> DataResult.PairingUnavailable
+            409 -> DataResult.Failed("The file or transfer changed. Refresh its status and try again.")
+            412, 416 -> DataResult.Failed("The server file changed. Refresh the folder and start a fresh download.")
+            413 -> DataResult.Failed("The file exceeds the server's transfer limit.")
+            else -> DataResult.Failed("The file transfer could not be completed. Try again.")
+        }
+
+        private suspend fun <T> json(path: String, body: JsonObject? = null, parse: (JsonObject) -> T): DataResult<T> = safe {
+            val active = session() ?: return@safe DataResult.SignInRequired
+            val reply = request(profile.origin, path, body, active)
+            if (reply.status in 200..201) DataResult.Ready(parse(Json.parseToJsonElement(reply.body).jsonObject))
+            else transferError(reply.status)
+        }
+
+        suspend fun limits(): DataResult<TransferLimits> = json(url("roots")) { data ->
+            val roots = data.getValue("roots").jsonArray.map { element ->
+                val row = element.jsonObject
+                TransferRoot(row.getValue("id").jsonPrimitive.content, row.getValue("name").jsonPrimitive.content,
+                    row.getValue("can_upload").jsonPrimitive.boolean)
+            }
+            val max = data.getValue("max_bytes").jsonPrimitive.long.coerceAtMost(512L * 1024 * 1024)
+            val chunk = data.getValue("chunk_bytes").jsonPrimitive.int
+            require(max > 0 && chunk in 1..1_048_576)
+            TransferLimits(roots, max, chunk)
+        }
+
+        suspend fun folder(root: String, path: String, cursor: String?): DataResult<TransferPage> {
+            val endpoint = if (cursor == null) url("list", "root" to root, "path" to path)
+                else url("list", "root" to root, "path" to path, "cursor" to cursor)
+            return json(endpoint) { data ->
+                val entries = data.getValue("entries").jsonArray.mapNotNull { element ->
+                    val row = element.jsonObject
+                    val name = row.getValue("name").jsonPrimitive.content
+                    val entryPath = row.getValue("path").jsonPrimitive.content
+                    val kind = row.getValue("kind").jsonPrimitive.content
+                    if (name.isBlank() || entryPath != (if (path.isEmpty()) name else "$path/$name")) return@mapNotNull null
+                    if (kind !in setOf("file", "folder")) return@mapNotNull null
+                    TransferEntry(name, entryPath, kind == "folder", row["size"]?.jsonPrimitive?.longOrNull,
+                        row["etag"]?.jsonPrimitive?.contentOrNull)
+                }
+                TransferPage(entries, data["next_cursor"]?.jsonPrimitive?.contentOrNull)
+            }
+        }
+
+        suspend fun startUpload(root: String, path: String, name: String, size: Long): DataResult<StartedUpload> =
+            json(url("uploads"), buildJsonObject {
+                put("root", root); put("path", path); put("name", name); put("size", size)
+            }) { StartedUpload(it.getValue("id").jsonPrimitive.content.also(::validateUploadId), uploadProgress(it)) }
+
+        suspend fun uploadStatus(id: String): DataResult<RemoteUpload> {
+            validateUploadId(id)
+            return json(url("uploads/$id"), parse = ::uploadProgress)
+        }
+
+        suspend fun uploadChunk(id: String, offset: Long, data: ByteArray, length: Int): DataResult<RemoteUpload> = safe {
+            validateUploadId(id)
+            require(offset >= 0 && length in 1..minOf(data.size, 1_048_576))
+            val active = session() ?: return@safe DataResult.SignInRequired
+            val request = builder(profile.origin, url("uploads/$id"), active, mutation = true)
+                .header("X-RDP-Offset", offset.toString())
+                .put(data.toRequestBody("application/octet-stream".toMediaType(), 0, length))
+            client.newCall(request.build()).execute().use { response ->
+                if (!response.isSuccessful) transferError(response.code)
+                else {
+                    val bytes = response.body?.byteStream()?.readNBytesCompat(4_097) ?: error("No transfer receipt.")
+                    require(bytes.size <= 4096)
+                    DataResult.Ready(uploadProgress(Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject))
+                }
+            }
+        }
+
+        suspend fun download(root: String, entry: TransferEntry, partial: File, knownTag: String? = entry.etag,
+            acceptTag: (String) -> Unit = {}, progress: (Long) -> Unit): DataResult<Unit> {
+            val context = currentCoroutineContext()
+            val tagPattern = Regex("""["][-A-Za-z0-9._:]{1,128}["]""")
+            return safe {
+                val expected = entry.size ?: error("No file size.")
+                val tag = knownTag?.also { require(it.matches(tagPattern)) }
+                val offset = partial.length()
+                require(offset in 0..expected && (offset == 0L || tag != null))
+                val active = session() ?: return@safe DataResult.SignInRequired
+                if (offset > 0 && offset == expected) return@safe DataResult.Ready(Unit)
+                val request = builder(profile.origin, url("download", "root" to root, "path" to entry.path), active)
+                    .header("Accept", "application/octet-stream").header("Accept-Encoding", "identity")
+                tag?.let { request.header("If-Match", it) }
+                if (offset > 0) request.header("Range", "bytes=$offset-")
+                val call = client.newCall(request.build())
+                call.timeout().timeout(5, TimeUnit.MINUTES)
+                call.execute().use { response ->
+                    if (response.code != (if (offset == 0L) 200 else 206)) return@safe transferError(response.code)
+                    val receivedTag = response.header("ETag")?.takeIf { it.matches(tagPattern) }
+                    val declaredBytes = response.header("Content-Length")?.toLongOrNull()
+                    if (receivedTag == null || (tag != null && receivedTag != tag) ||
+                        (declaredBytes != null && declaredBytes != expected - offset) ||
+                        (offset > 0 && response.header("Content-Range") != "bytes $offset-${expected - 1}/$expected"))
+                        return@safe DataResult.Failed("The server file changed. Refresh the folder and start a fresh download.")
+                    acceptTag(receivedTag)
+                    val stream = response.body?.byteStream() ?: error("Empty response.")
+                    FileOutputStream(partial, offset > 0).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var received = offset
+                        var lastReported = offset
+                        while (received < expected) {
+                            context.ensureActive()
+                            val count = stream.read(buffer, 0, minOf(buffer.size.toLong(), expected - received).toInt())
+                            if (count < 0) return@safe DataResult.Failed("The download was interrupted. Retry to resume it.")
+                            output.write(buffer, 0, count)
+                            received += count
+                            if (received == expected || received - lastReported >= 256 * 1024) {
+                                lastReported = received
+                                progress(received)
+                            }
+                        }
+                    }
+                    DataResult.Ready(Unit)
+                }
+            }
+        }
+
+        private fun validateUploadId(id: String) { require(id.matches(Regex("[A-Za-z0-9_-]{16,128}"))) }
+        private fun uploadProgress(data: JsonObject) = RemoteUpload(
+            data.getValue("offset").jsonPrimitive.long.also { require(it >= 0) }, data.getValue("complete").jsonPrimitive.boolean)
+    }
+
+    private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(4096)
+        var remaining = limit
+        while (remaining > 0) {
+            val count = read(buffer, 0, minOf(remaining, buffer.size))
+            if (count < 0) break
+            output.write(buffer, 0, count)
+            remaining -= count
+        }
+        return output.toByteArray()
+    }
+
     suspend fun logout(profile: ServerProfile, session: AppSession): DataResult<Unit> = safe {
         val reply = request(profile.origin, "/api/logout", buildJsonObject {}, session)
         if (reply.status in listOf(200, 401)) DataResult.Ready(Unit)

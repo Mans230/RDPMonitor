@@ -34,32 +34,49 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
 
 
 @Composable fun MoreScreen(onFeature: (Feature) -> Unit, onConnections: () -> Unit,
-    onBandwidth: () -> Unit = {}, onActivity: () -> Unit = {}) {
+    onBandwidth: () -> Unit = {}, onActivity: () -> Unit = {}, onFiles: () -> Unit = {}) {
     var query by rememberSaveable { mutableStateOf("") }
     val account = LocalAppAccount.current
     val appearance = appearanceAction()
-    val groups = listOf(
-        "Monitor" to listOf(Feature.Processes, Feature.History, Feature.Diagnostics),
-        "Protect" to listOf(Feature.Protection, Feature.RdpAccess, Feature.LocalUsers, Feature.Access),
-        "Store & recover" to listOf(Feature.Backups, Feature.Cloud),
-        "Manage" to listOf(Feature.Commands, Feature.SystemTools, Feature.Automation, Feature.Updates, Feature.Settings, Feature.Maintenance, Feature.Reference))
-    PageTitle("All sections", "")
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    val primary = listOf(Feature.Processes, Feature.RdpAccess, Feature.Commands, Feature.Settings)
+    val advancedTools = Feature.entries.filterNot { it in primary }
+    fun matches(text: String) = text.contains(query.trim(), ignoreCase = true)
+    fun features(rows: List<Feature>) = rows.filter { matches("${it.title} ${it.summary}") }
+    val common = features(primary)
+    val extras = features(advancedTools)
+    val showNetwork = matches("Network bandwidth recorded usage upload download")
+    val showFiles = matches("Server files upload download transfer")
+    val showConnections = matches("Server connections")
+    PageTitle("Server tools", "")
     CossField("Search functions", query, { query = it })
-    groups.forEach { (title, features) ->
-        val matches = features.filter { query.isBlank() || it.title.contains(query, true) || it.summary.contains(query, true) }
-        val network = title == "Monitor" && (query.isBlank() || "Network bandwidth recorded usage".contains(query, true))
-        val activity = title == "Monitor" && (query.isBlank() || "Activity events".contains(query, true))
-        if (matches.isNotEmpty() || network || activity) Section(title) {
-            matches.forEach { feature ->
+    if (common.isNotEmpty() || showNetwork || showFiles || showConnections || matches("Activity Events Running apps")) {
+        CossPanel(inset = 14.dp) {
+            common.forEach { feature ->
                 DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}")) { onFeature(feature) }
+                if (feature == Feature.Processes && showNetwork)
+                    DirectoryRow("Network & bandwidth", onClick = onBandwidth)
             }
-            if (network) DirectoryRow("Network & bandwidth", onClick = onBandwidth)
-            if (activity) DirectoryRow("Activity", onClick = onActivity)
+            if (showNetwork && Feature.Processes !in common) DirectoryRow("Network & bandwidth", onClick = onBandwidth)
+            if (showFiles) DirectoryRow("Server files", onClick = onFiles)
+            if (showConnections) DirectoryRow("Server connections", onClick = onConnections)
+            if (query.isNotBlank() && matches("Activity Events Running apps")) DirectoryRow("Activity", onClick = onActivity)
         }
     }
-    if (query.isBlank() || "Account appearance".contains(query, true)) Section("Account") {
-        DirectoryRow("Account", onClick = account ?: onConnections)
-        DirectoryRow("Appearance", onClick = appearance)
+    if (extras.isNotEmpty()) {
+        val expanded = advanced || query.isNotBlank()
+        CossPanel(inset = 14.dp) {
+            if (query.isBlank()) CossTextButton(onClick = { advanced = !advanced }) {
+                Text(if (expanded) "Hide advanced tools" else "Advanced tools")
+            }
+            if (expanded) extras.forEach { feature ->
+                DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}")) { onFeature(feature) }
+            }
+        }
+    }
+    if (matches("Account") || matches("Appearance")) CossPanel(inset = 14.dp) {
+        if (matches("Account")) DirectoryRow("Account", onClick = account ?: onConnections)
+        if (matches("Appearance")) DirectoryRow("Appearance", onClick = appearance)
     }
 }
 

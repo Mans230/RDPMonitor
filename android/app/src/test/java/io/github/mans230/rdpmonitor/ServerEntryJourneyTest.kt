@@ -25,7 +25,7 @@ class ServerEntryJourneyTest {
         var submitted: Pair<String, String>? = null
         ui.setContent { RdpTheme { ConnectScreen(AppState(), model, {}, connect = { name, url -> submitted = name to url }) } }
         ui.onNodeWithText("Connect server").performClick()
-        ui.onNodeWithText("Enter a server name.").assertExists()
+        ui.onNodeWithText("Use your server's private HTTPS .ts.net address.").assertExists()
         ui.onNodeWithContentDescription("Server name").performTextInput(" Work ")
         ui.onNodeWithContentDescription("Server address").performTextInput("http://work.tailnet.ts.net")
         ui.onNodeWithText("Connect server").performClick()
@@ -33,6 +33,14 @@ class ServerEntryJourneyTest {
         ui.onNodeWithContentDescription("Server address").performTextReplacement("https://work.tailnet.ts.net")
         ui.onNodeWithText("Connect server").performClick()
         ui.runOnIdle { assertEquals("Work" to "https://work.tailnet.ts.net", submitted); assertFalse(model.state.value.connected) }
+    }
+    @Test fun serverAddressAloneCanStartPairing() {
+        val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]
+        var submitted: Pair<String, String>? = null
+        ui.setContent { RdpTheme { ConnectScreen(AppState(), model, {}, connect = { name, url -> submitted = name to url }) } }
+        ui.onNodeWithContentDescription("Server address").performTextInput("https://work.tailnet.ts.net")
+        ui.onNodeWithText("Connect server").performClick()
+        ui.runOnIdle { assertEquals("work" to "https://work.tailnet.ts.net", submitted) }
     }
     @Test fun approvalCodeAndScopeRemainVisibleBeforeBrowserLaunch() {
         val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]
@@ -52,7 +60,7 @@ class ServerEntryJourneyTest {
             val error = serverFormError("Work", it)
             assertNotNull(error); assertFalse(error!!.contains("secret"))
         }
-        assertNotNull(serverFormError(" ", "https://work.tailnet.ts.net"))
+        assertNull(serverFormError(" ", "https://work.tailnet.ts.net"))
         assertNull(serverFormError("Work", "https://work.tailnet.ts.net"))
     }
 }

@@ -41,6 +41,19 @@ class SuiteUpdateTests(unittest.TestCase):
         self.root=Path(self.temp.name);self.manager=update.Manager(self.root,protect=False);self.manager.prepare()
         (self.root/'requirements.lock.txt').write_text('fixed==1\n')
 
+    def test_active_claim_blocks_updates_without_crashing_on_malformed_state(self):
+        control = self.root / "control"
+        control.mkdir(exist_ok=True)
+        claim = control / ("request-" + "0" * 32 + ".json.processing")
+        claim.write_text("{", encoding="utf-8")
+        runtime = update.WindowsRuntime(self.root)
+        self.assertIn("unreadable", runtime.busy_reason())
+        claim.write_text(json.dumps({"action": "kill", "expires": 1}), encoding="utf-8")
+        self.assertIn("running", runtime.busy_reason())
+        claim.unlink()
+        (control / ("request-" + "1" * 32 + ".json")).write_text(json.dumps({"action": "kill", "expires": 1}), encoding="utf-8")
+        self.assertEqual(runtime.busy_reason(), "")
+
     def test_protected_paths_and_windows_aliases_are_never_package_targets(self):
         for name in ['../config.json','config.json','webconsole/webconsole_state.json','backup/config.json','webconsole/tls/key.pem','control/updates/settings.json','C:/evil.py','webconsole/../evil.py','webconsole\\evil.py','CON.py','webconsole/NUL.js','webconsole//x.py']:
             with self.subTest(name=name):self.assertFalse(update.allowed_path(name))

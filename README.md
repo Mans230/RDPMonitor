@@ -221,7 +221,8 @@ python rdp_suite.py open
 `rdp_suite.py` is the launcher/management CLI:
 
 ```console
-python rdp_suite.py status          # tasks, ports, component state
+python rdp_suite.py status          # component state and queued notification counts
+python rdp_suite.py bridge-check    # private HTTPS and Android pairing readiness
 python rdp_suite.py open            # open the WebConsole in a browser
 python rdp_suite.py backup-now      # queue a manual backup
 python rdp_suite.py backup-status   # backup worker state
