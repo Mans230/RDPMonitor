@@ -108,13 +108,16 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         val reply = request(profile.origin, "/api/stats", session = session)
         when (reply.status) {
             401, 403 -> DataResult.SignInRequired
-            200 -> {
-                val snapshot = SnapshotDecoder.decode(reply.body)
-                val history = runCatching { request(profile.origin, "/api/history", session = session) }.getOrNull()
-                DataResult.Ready(if (history?.status == 200)
-                    runCatching { SnapshotDecoder.withHistory(snapshot, history.body) }.getOrDefault(snapshot) else snapshot)
-            }
+            200 -> DataResult.Ready(SnapshotDecoder.decode(reply.body))
             else -> DataResult.Failed("Monitoring could not be refreshed. Previous readings have been retained.")
+        }
+    }
+    suspend fun resourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot): DataResult<List<ResourcePoint>> = safe {
+        val reply = request(profile.origin, "/api/history", session = session)
+        when (reply.status) {
+            401 -> DataResult.SignInRequired
+            200 -> DataResult.Ready(SnapshotDecoder.withHistory(sample, reply.body).history)
+            else -> DataResult.Failed("Resource history is unavailable.")
         }
     }
     suspend fun logout(profile: ServerProfile, session: AppSession): DataResult<Unit> = safe {
