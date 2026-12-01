@@ -33,14 +33,14 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
 }
 
 /** Google identifies the local workspace; only the existing Passkey/PKCE protocol grants server access. */
-@Composable fun AppEntry(model: RdpViewModel, openBrowser: (String) -> Unit,
+@Composable fun AppEntry(model: RdpViewModel, openBrowser: (String) -> Unit, openOverview: Boolean = false,
     signIn: suspend (Context, String) -> GoogleProfile = GoogleIdentity::signIn) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("app_identity", Context.MODE_PRIVATE) }
     var profile by remember { mutableStateOf(preferences.getString("subject", null)?.takeIf { it.isNotBlank() && it == preferences.getString("connector_owner", null) }?.let { GoogleProfile(it, preferences.getString("email", "").orEmpty(), preferences.getString("name", "").orEmpty()) }) }
     val state by model.state.collectAsStateWithLifecycle()
     val invitation by model.invitationPrompt.collectAsStateWithLifecycle()
-    var page by key("account-entry-route-v2") { rememberSaveable { mutableStateOf(if (model.hasPendingPairing()) EntryPage.Connection else EntryPage.Welcome) } }
+    var page by key("account-entry-route-v2") { rememberSaveable { mutableStateOf(if (openOverview || model.hasPendingPairing()) EntryPage.Connection else EntryPage.Welcome) } }
     LaunchedEffect(invitation, profile) {
         if (invitation != null && profile == null) page = EntryPage.SignIn
     }

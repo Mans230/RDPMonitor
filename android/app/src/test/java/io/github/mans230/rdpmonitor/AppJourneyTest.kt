@@ -58,6 +58,18 @@ class AppJourneyTest {
         output.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun phoneAlertsInPreviewCannotStartMonitoring() {
+        preview(); dock("More"); workspace("Alerts")
+        ui.onNodeWithText("Alerts").performClick()
+        ui.onNodeWithTag("page-title-Alerts").assertIsDisplayed()
+        ui.onNodeWithText("Enable background alerts").assertIsNotEnabled()
+        ui.onNodeWithText("Send test notification").assertIsNotEnabled()
+        screenshot("390-phone-alerts")
+        workspace("Server Telegram alert settings")
+        ui.onNodeWithText("Server Telegram alert settings").performClick()
+        ui.onNodeWithTag("page-title-Settings & alerts").assertIsDisplayed()
+    }
+
     @Test fun bottomNavigationRemainsReachableDuringFlingAndRapidSwitches() {
         preview()
         dock("More")

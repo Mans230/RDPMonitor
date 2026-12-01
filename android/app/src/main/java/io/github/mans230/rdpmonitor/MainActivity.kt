@@ -8,6 +8,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import io.github.mans230.rdpmonitor.alerting.AlertNotifications
+import io.github.mans230.rdpmonitor.alerting.PhoneAlerts
 import io.github.mans230.rdpmonitor.core.security.PHONE_INVITE_SCHEME
 import io.github.mans230.rdpmonitor.ui.AppEntry
 import io.github.mans230.rdpmonitor.ui.theme.RdpTheme
@@ -15,14 +19,26 @@ import io.github.mans230.rdpmonitor.ui.components.AppearanceShell
 
 class MainActivity: ComponentActivity() {
     private val model: RdpViewModel by viewModels()
+    private val overviewLaunch = mutableIntStateOf(0)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
-        setContent { RdpTheme { AppearanceShell { AppEntry(model, ::openBrowser) } } }
+        setContent { RdpTheme { AppearanceShell { key(overviewLaunch.intValue) { AppEntry(model, ::openBrowser, openOverview = overviewLaunch.intValue != 0) } } } }
         if (savedInstanceState == null || model.hasPendingPairing()) intent?.let(::handleLink)
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleLink(intent) }
 
     private fun handleLink(source: Intent) {
+        if (source.component?.className == AlertNotifications.OVERVIEW && source.action == AlertNotifications.OPEN) {
+            setIntent(Intent(this, MainActivity::class.java))
+            val profile = PhoneAlerts.notificationTarget(this, source.getStringExtra("profile")) ?: return
+            val state = model.state.value
+            if (state.busy || state.actionBusy) return
+            overviewLaunch.intValue++
+            model.destination(Destination.Overview)
+            if (state.selected == profile && state.connected && !state.demo) model.closeConnections()
+            else model.connectSaved(profile)
+            return
+        }
         if (source.action != Intent.ACTION_VIEW) return
         val link = source.data ?: return
         // Do not retain an invitation or authorization code in the activity's Intent.
