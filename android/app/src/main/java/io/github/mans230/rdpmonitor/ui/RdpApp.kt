@@ -137,6 +137,10 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                 if (samplesPaused && state.connected && !state.readingsStale) item {
                     Notice("The server is responding but has not sent a new monitoring sample in 15 seconds.", true)
                 }
+                if (snapshot != null && !state.demo && state.connected && snapshot.stale) item {
+                    val age = snapshot.sampleAgeSeconds?.let { (it + 0.5).toLong() }
+                    Notice(if (age != null) "Server paused — no new sample for $age s." else "Server paused — no new sample was reported.", true)
+                }
                 state.message?.let { message -> item { Notice(message, true) } }
                 if (state.actionBusy || state.actionResult != null) item {
                     CossTextButton(onClick = model::showOperation) { Text("${state.operationTitle} · ${if (state.actionBusy) "Running — view progress" else "Result ready"}") }

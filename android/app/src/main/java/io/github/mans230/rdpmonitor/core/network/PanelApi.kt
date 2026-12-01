@@ -250,8 +250,11 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
 
     suspend fun resourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot): DataResult<List<ResourcePoint>> = safe {
         val reply = request(profile.origin, "/api/history", session = session)
-        if (reply.status == 200) DataResult.Ready(SnapshotDecoder.withHistory(sample, reply.body).history)
-        else DataResult.Failed("Resource history is unavailable.")
+        when (reply.status) {
+            401 -> DataResult.SignInRequired
+            200 -> DataResult.Ready(SnapshotDecoder.withHistory(sample, reply.body).history)
+            else -> DataResult.Failed("Resource history is unavailable.")
+        }
     }
 
     suspend fun appHistory(profile: ServerProfile, session: AppSession, name: String): DataResult<List<AppHistoryPoint>> = safe {

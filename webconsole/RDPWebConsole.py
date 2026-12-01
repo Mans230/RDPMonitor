@@ -59,12 +59,16 @@ SESSION_TTL = 30 * 60
 MAX_THREADS = 24
 MAX_SESSIONS = 64
 MAX_AUDIT_SIZE = 2 * 1024 * 1024
+SAMPLE_STALE_AFTER = 10
+MOBILE_PAIRING_HINT = ("Enable native app pairing by setting mobile_pairing_enabled=true "
+                       "(command: python webconsole/RDPWebConsole.py pairing on).")
 _sessions = {}
 _login_attempts = collections.defaultdict(collections.deque)
 _session_lock = threading.Lock()
 _login_lock = threading.Lock()
 _audit_lock = threading.Lock()
 _token_lock = threading.Lock()
+_mobile_pairing_lock = threading.Lock()
 _otp_lock = threading.Lock()
 _used_otps = {}
 _panel_request_lock = threading.Lock()
@@ -208,7 +212,8 @@ def get_state(readonly=False, initialize_only=False):
     for k, v in (("port", 8399), ("bind", "127.0.0.1"),
                  ("exec_enabled", False), ("downloads_enabled", False),
                  ("download_roots", [RDPDIR]), ("tls_cert", ""),
-                 ("tls_key", ""), ("allowed_ips", []), ("server_name", "")):
+                 ("tls_key", ""), ("allowed_ips", []), ("server_name", ""),
+                 ("mobile_pairing_enabled", False)):
         if k not in st: st[k] = v; changed = True
     if changed and not readonly:
         atomic_write(STATE_FILE, st)
@@ -254,6 +259,26 @@ def current_token():
                 _token_cache["value"] = value
             _token_cache["mtime"] = mtime
         return _token_cache["value"]
+_mobile_pairing_cache = {"mtime": 0.0}
+
+
+def mobile_pairing_enabled():
+    """Return the live pairing toggle, reloading it if the state file changed.
+
+    Mirrors current_token() so `pairing on|off` takes effect without a restart.
+    """
+    with _mobile_pairing_lock:
+        try:
+            mtime = os.stat(STATE_FILE).st_mtime_ns
+        except OSError:
+            return STATE.get("mobile_pairing_enabled") is True
+        if mtime != _mobile_pairing_cache["mtime"]:
+            st = load_json(STATE_FILE, {}) or {}
+            STATE["mobile_pairing_enabled"] = st.get("mobile_pairing_enabled") is True
+            _mobile_pairing_cache["mtime"] = mtime
+        return STATE.get("mobile_pairing_enabled") is True
+
+
 try:
     PORT = max(1024, min(65535, int(os.environ.get("RDPWC_PORT", str(STATE.get("port", 8399))))))
 except ValueError:
@@ -1701,7 +1726,7 @@ class Handler(BaseHTTPRequestHandler):
         local_test = (STATE.get('passkey_local_test') is True and BIND == '127.0.0.1'
                       and STATE.get('passkey_origin') == 'http://localhost:%s' % self.server.server_address[1]
                       and self.headers.get('Host') == 'localhost:%s' % self.server.server_address[1])
-        return (passkey_mode() and STATE.get('mobile_pairing_enabled') is True
+        return (passkey_mode() and mobile_pairing_enabled()
                 and (self._secure_request() or local_test))
 
     def _mobile_get(self, path, query):
@@ -2044,10 +2069,13 @@ class Handler(BaseHTTPRequestHandler):
                     passkey_store()
                 except Exception:
                     return self._json(503, {"ok": False, "auth": "passkey"})
-            mobile_pairing = self._mobile_enabled()
-            return self._json(200, {"ok": True, "ts": time.time(),
-                                    "auth": "passkey" if passkey_mode() else "token",
-                                    "mobile_pairing": mobile_pairing, "mobile_code_pairing": mobile_pairing})
+            enabled = self._mobile_enabled()
+            payload = {"ok": True, "ts": time.time(),
+                       "auth": "passkey" if passkey_mode() else "token",
+                       "mobile_pairing": enabled, "mobile_code_pairing": enabled}
+            if not enabled:
+                payload["mobile_pairing_hint"] = MOBILE_PAIRING_HINT
+            return self._json(200, payload)
         if u.path == "/api/auth/config":
             return self._json(200, {"mode": "passkey" if passkey_mode() else "token",
                                     "test_mode": STATE.get('mobile_test_runner') is True})
@@ -2067,6 +2095,10 @@ class Handler(BaseHTTPRequestHandler):
                 s = dict(LIVE)
                 s["live_history"] = list(LIVE_RESOURCES)
             s["network"] = NETWORK_HISTORY.snapshot()
+            now = time.time()
+            ts = s.get("ts")
+            s["sample_age"] = max(0.0, now - ts) if ts else None
+            s["stale"] = s["sample_age"] is None or s["sample_age"] > SAMPLE_STALE_AFTER
             s["err"] = LAST_ERR
             return self._json(200, s)
         if u.path == "/api/apps/icon":
@@ -2429,12 +2461,15 @@ class Handler(BaseHTTPRequestHandler):
                     if value not in ("on", "off"):
                         return self._json(400, {"error": "Panel execution expects on or off"})
                     global EXEC_ENABLED
-                    updated = dict(STATE, exec_enabled=(value == "on"))
+                    # Merge into the file as it is on disk: another process may have
+                    # saved a setting (for example the app pairing toggle) since startup.
+                    disk = load_json(STATE_FILE, {})
+                    updated = dict(disk if isinstance(disk, dict) and disk else STATE, exec_enabled=(value == "on"))
                     if not harden_private_storage():
                         return self._json(500, {"error": "Could not protect panel settings"})
                     atomic_write(STATE_FILE, updated)
                     if not harden_file(STATE_FILE):
-                        atomic_write(STATE_FILE, STATE)
+                        atomic_write(STATE_FILE, disk if isinstance(disk, dict) and disk else STATE)
                         return self._json(500, {"error": "Could not protect panel settings file"})
                     STATE.update(updated)
                     EXEC_ENABLED = updated["exec_enabled"]
@@ -2513,7 +2548,8 @@ class Handler(BaseHTTPRequestHandler):
 
 # ---------------------------------------------------------------- main
 def main():
-    if sys.argv[1:2] and sys.argv[1] in ("private-enable", "passkey-pending", "passkey-approve", "passkey-revoke"):
+    if sys.argv[1:2] and sys.argv[1] in ("private-enable", "pairing",
+                                          "passkey-pending", "passkey-approve", "passkey-revoke"):
         try:
             from private_cli import execute
             return execute(sys.modules[__name__], sys.argv[1:])

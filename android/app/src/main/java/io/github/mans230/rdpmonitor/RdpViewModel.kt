@@ -29,7 +29,7 @@ data class AppState(val profiles: List<ServerProfile> = emptyList(), val selecte
     val operationTitle: String = "Operation", val operationServer: String = "", val operationVisible: Boolean = false,
     val diagnostics: Set<String> = emptySet(), val editingTool: Tool? = null, val formValues: Map<String, String> = emptyMap(),
     val diagnosticOp: String = "diagnose", val diagnosticArgument: String = "", val readingsStale: Boolean = false,
-    val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null)
+    val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null, val connectPending: Boolean = false)
 
 /** A disconnected transport must retain no observations or selections from its former server. */
 internal fun AppState.disconnected(message: String? = null) = AppState(profiles = profiles, message = message)
@@ -57,6 +57,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
 
     private class ShortCodeAttempt(val pairing: ShortCodePairing, val owner: String, val deadline: Long)
 
+    private enum class RefreshOutcome { Success, Failed, Stop }
     private val store = DeviceStore(application)
     private val _state = MutableStateFlow(AppState(profiles = store.profiles()))
     val state = _state.asStateFlow()
@@ -138,7 +139,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                             connectionScreen = true, busy = true)
                         _invitationPrompt.value = null
                         refresh(profile)
-                        _state.update { it.copy(connectionScreen = !it.connected) }
+                        _state.update { it.copy(connectionScreen = !it.connected, connectPending = !it.connected) }
                     }
                     else -> {
                         val message = when (result) {
@@ -161,7 +162,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
 
     fun preview() {
         if (_state.value.actionBusy) return
-        cancelPairing(); refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++
+        cancelPairing(); refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; cancelResourceHistory()
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles(), demo = true, snapshot = DemoData.snapshot())
     }
@@ -169,7 +170,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         clearShortCodePairing()
         appIcons.clear()
         iconUnavailable.clear()
-        refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++
+        refreshJob?.cancel(); cancelResourceHistory(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles())
     }
@@ -182,7 +183,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         viewModelScope.launch { sessions.forEach { (profile, session) -> api.logout(profile, session) } }
         return true
     }
-    fun connectScreen() { refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
+    fun connectScreen() { refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, connectPending = false, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
     fun closeConnections() { clearShortCodePairing(); _state.update { it.copy(connectionScreen = false) }; foreground(foreground) }
     fun destination(value: Destination) { _state.update { it.copy(destination = value, editingTool = null, formValues = emptyMap()) } }
     fun chooseScope(scope: String) { if (scope !in setOf("monitoring:read", "administration")) return; cancelPairing(); _state.update { it.copy(requestedScope = scope) } }
@@ -257,6 +258,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
             _state.update { state -> state.copy(message = it.message ?: "Check the private server address.") }; return
         }
         if (name.trim().length !in 1..60) { _state.update { it.copy(message = "Enter a server name (1–60 characters).") }; return }
+        refreshJob?.cancel(); cancelResourceHistory()
         val profile = store.profiles().firstOrNull { it.origin == origin }?.copy(name = name.trim())
             ?: ServerProfile(name = name.trim(), origin = origin)
         store.save(profile)
@@ -297,7 +299,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                     is DataResult.Failed -> _state.update { it.copy(message = health.message) }
                     else -> _state.update { it.copy(message = "Sign-in is required.") }
                 }
-            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected) }; foreground(foreground) }
+            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }; foreground(foreground) }
         }
     }
 
@@ -385,7 +387,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
             } finally {
                 if (isCurrent(attempt)) {
                     clearShortCodePairing()
-                    _state.update { it.copy(busy = false, connectionScreen = !it.connected) }
+                    _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }
                     foreground(foreground)
                 }
             }
@@ -404,6 +406,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         store.pendingUrl(null)
         val profile = store.profiles().firstOrNull { it.id == parsed.pending.profileId && it.origin == parsed.pending.origin }
             ?: run { _state.update { it.copy(message = "The server profile changed. Start sign-in again.") }; return }
+        refreshJob?.cancel(); cancelResourceHistory()
         viewModelScope.launch {
             _state.update { it.copy(busy = true, selected = profile, demo = false, snapshot = null, connected = false, pairingCode = null, pairingUrl = null) }
             try {
@@ -416,11 +419,11 @@ class RdpViewModel internal constructor(application: Application, private val ap
                     is DataResult.Failed -> _state.update { it.copy(message = result.message) }
                     else -> _state.update { it.copy(message = "App sign-in could not be completed.") }
                 }
-            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected) }; foreground(foreground) }
+            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }; foreground(foreground) }
         }
     }
-    private suspend fun refresh(profile: ServerProfile) {
-        val session = store.session(profile.id) ?: return
+    private suspend fun refresh(profile: ServerProfile): RefreshOutcome {
+        val session = store.session(profile.id) ?: return RefreshOutcome.Stop
         fun stillCurrent() = !_state.value.demo && _state.value.selected?.id == profile.id &&
             store.session(profile.id)?.cookie == session.cookie
         if (session.expiresAt <= System.currentTimeMillis()) {
@@ -428,36 +431,45 @@ class RdpViewModel internal constructor(application: Application, private val ap
                 store.clearSession(profile.id)
                 _state.update { it.sessionEnded() }
             }
-            return
+            return RefreshOutcome.Stop
         }
-        val result = api.snapshot(profile, session)
-        if (!stillCurrent()) return
-        when (result) {
+        return when (val result = api.snapshot(profile, session)) {
             is DataResult.Ready -> {
+                if (!stillCurrent()) return RefreshOutcome.Stop
                 val active = session.copy(expiresAt = System.currentTimeMillis() + session.idleSeconds * 1000L)
                 store.session(active)
                 val sample = result.value
                 val previous = _state.value.snapshot
                 val history = previous?.let { shiftHistory(it.history, it.capturedAt, sample.capturedAt) }.orEmpty()
                 _state.update {
+                    // A recovered connection closes the form it fell back to; a chooser the user opened stays open.
                     it.copy(snapshot = sample.copy(history = history), demo = false, connected = true,
-                        readingsStale = false, message = null, administration = session.scope == "administration")
+                        readingsStale = false, message = null, administration = session.scope == "administration",
+                        connectionScreen = if (it.connectPending) false else it.connectionScreen, connectPending = false)
                 }
-                loadResourceHistory(profile, active, sample, previous == null)
+                loadResourceHistory(profile, active, sample, first = previous == null)
+                RefreshOutcome.Success
             }
-            DataResult.SignInRequired -> { store.clearSession(profile.id); _state.update { it.sessionEnded() } }
-            is DataResult.Failed -> _state.update { it.copy(message = result.message, readingsStale = true) }
-            else -> Unit
+            DataResult.SignInRequired -> {
+                if (stillCurrent()) { store.clearSession(profile.id); _state.update { it.sessionEnded() } }
+                RefreshOutcome.Stop
+            }
+            is DataResult.Failed -> {
+                if (stillCurrent()) _state.update { it.copy(message = result.message, readingsStale = true) }
+                RefreshOutcome.Failed
+            }
+            else -> RefreshOutcome.Stop
         }
     }
-
     private fun loadResourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot, first: Boolean) {
-        val now = android.os.SystemClock.elapsedRealtime()
+        if (_state.value.demo) return
+        val now = System.nanoTime() / 1_000_000L
+        val key = "${profile.id}:${session.cookie}"
         val previous = historyRequest
-        if (previous?.first == profile.id &&
-            (resourceHistoryJob?.isActive == true || !first && now - previous.second < 60_000)) return
+        if (!first && previous != null && previous.first == key &&
+            (resourceHistoryJob?.isActive == true || now - previous.second < 60_000)) return
         resourceHistoryJob?.cancel()
-        historyRequest = profile.id to now
+        historyRequest = key to now
         resourceHistoryJob = viewModelScope.launch {
             val result = api.resourceHistory(profile, session, sample)
             if (result is DataResult.Ready && store.session(profile.id)?.cookie == session.cookie) {
@@ -468,6 +480,9 @@ class RdpViewModel internal constructor(application: Application, private val ap
                 }
             }
         }
+    }
+    private fun cancelResourceHistory() {
+        resourceHistoryJob?.cancel(); resourceHistoryJob = null; historyRequest = null
     }
 
     internal fun filesConnection(): PanelApi.FilesConnection? {
@@ -603,7 +618,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val profile = _state.value.selected ?: return
         if (_state.value.busy || _state.value.actionBusy) return
         clearShortCodePairing()
-        refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++
+        refreshJob?.cancel(); cancelResourceHistory(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
@@ -623,12 +638,29 @@ class RdpViewModel internal constructor(application: Application, private val ap
     }
     fun foreground(active: Boolean) {
         foreground = active; refreshJob?.cancel()
-        if (!active) resourceHistoryJob?.cancel()
-        if (active && _state.value.connected && !_state.value.demo) refreshJob = viewModelScope.launch {
-            while (isActive && _state.value.connected && !_state.value.demo) {
-                _state.value.selected?.let { refresh(it) }
-                val livePage = _state.value.destination in setOf(Destination.Overview, Destination.Activity, Destination.Bandwidth)
-                delay(if (livePage && !_state.value.readingsStale) 2_000 else 5_000)
+        if (!active) cancelResourceHistory()
+        if (!active || _state.value.demo) return
+        val profile = _state.value.selected ?: return
+        if (store.session(profile.id) == null) return
+        refreshJob = viewModelScope.launch {
+            var backoff = 5_000L
+            while (isActive && foreground && !_state.value.demo) {
+                val current = _state.value.selected ?: break
+                if (store.session(current.id) == null) break
+                val outcome = refresh(current)
+                if (outcome == RefreshOutcome.Stop) break
+                if (outcome == RefreshOutcome.Failed) {
+                    delay(backoff)
+                    backoff = when (backoff) {
+                        5_000L -> 10_000L
+                        10_000L -> 20_000L
+                        else -> 30_000L
+                    }
+                } else {
+                    backoff = 5_000L
+                    val livePage = _state.value.destination in setOf(Destination.Overview, Destination.Activity, Destination.Bandwidth)
+                    delay(if (livePage) 2_000 else backoff)
+                }
             }
         }
     }
