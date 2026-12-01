@@ -18,10 +18,12 @@ Run locally as Administrator, from the installation's webconsole directory:
 python RDPWebConsole.py private-enable https://machine.tailnet.ts.net
 ```
 
-This persists loopback binding and exact HTTPS origin and protects the local
-public-key store. It does not restart services or change firewall rules. Restart
-the normal panel and configure Serve for its actual loopback port (normally
-8399). Then register a real device in the browser and use local commands:
+This persists loopback binding and the exact HTTPS origin, protects the
+public-key store, and configures mobile pairing on by default. Use
+`--no-mobile-pairing` to opt out, or `--mobile-pairing` to re-enable it on an
+existing installation. It does not restart services or change proxy or firewall
+rules. Restart the panel, point the private HTTPS proxy at its loopback port
+(normally 8399), register a device in the browser and use the local commands:
 
 ```powershell
 python RDPWebConsole.py passkey-pending
@@ -48,7 +50,7 @@ local monitor mailbox without adding a token or HTTP authentication bypass.
 - HttpOnly, SameSite=Strict session cookies, CSRF tokens and existing action
   permissions/confirmations remain in force. Revocation rejects that key's
   sessions on their next request. Idle timeout is 30 minutes.
-- Serve mode accepts only the exact configured HTTPS `.ts.net` Host, a loopback
+- Proxy mode accepts only the exact configured HTTPS Host/port, a loopback
   proxy, HTTPS forwarding and a single tailnet client IP. Unsafe requests require
   the exact Origin. Forwarding headers never grant a user identity or role.
 - The TEST runner binds only 127.0.0.1:18499. It starts no bot, polling workers or
@@ -119,7 +121,7 @@ not migrate credentials automatically.
 ### Telegram link behavior in this TEST branch
 
 `/panel` now offers only **Open private panel** and **Panel status**. It requires
-an exact HTTPS `.ts.net` origin, matching Passkey origin and a loopback backend.
+an exact private HTTPS DNS origin, matching Passkey origin and a loopback backend.
 Missing or inconsistent configuration produces setup instructions without an IP,
 localhost, token or signed-login fallback. The old `/paneltoken`, `/token` and
 `panel:token` callback cannot read/decrypt/send a panel token. These commands are

@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlencode
 
 REDIRECT = 'io.github.mans230.rdpmonitor://auth/callback'
+INVITE_LINK = 'io.github.mans230.rdpmonitor://pair/confirm'
 INVITATION_TTL = 300   # A link the owner hands to a phone once; digest stored only.
 CONFIRMATION_TTL = 300  # Time for the owner to approve and the app to collect its code.
 CODE_TTL = 60          # Authorization codes are ordinary, short-lived PKCE codes.
@@ -35,6 +36,18 @@ def challenge(verifier):
 def _short_token(value):
     """Exactly 43 unpadded base64url characters, as emitted by token_urlsafe(32)."""
     return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_-]{43}', value) is not None
+
+
+def invitation_handoff(invite, authority):
+    link = INVITE_LINK + '?host=' + authority + '&invite=' + invite['invitation']
+    try:
+        from qrcode import make
+        from qrcode.image.svg import SvgPathFillImage
+    except ImportError:
+        # An upgraded installation can still copy the link before installing QR support.
+        return {'link': link, 'expires_in': invite['expires_in'], 'qr_svg': None}
+    image = make(link, image_factory=SvgPathFillImage)
+    return {'link': link, 'expires_in': invite['expires_in'], 'qr_svg': base64.b64encode(image.to_string()).decode('ascii')}
 
 
 def match_code(challenge_value):

@@ -29,16 +29,18 @@ def _serve_port_hint(url):
         web = json.loads(probe.stdout).get("Web")
         if not isinstance(web, dict):
             return None
-        host = urlsplit(url).hostname
+        origin = urlsplit(url)
+        host = origin.hostname
         ports = []
         for address, rule in web.items():
             name, _, port = address.rpartition(":")
             if name.lower() == host and port.isascii() and port.isdecimal() and len(port) <= 5 \
                     and 1 <= int(port) <= 65535 and isinstance(rule, dict) and (rule.get("Handlers") or {}).get("/"):
                 ports.append(int(port))
-        if ports and 443 not in ports:
+        expected = origin.port or 443
+        if ports and expected not in ports:
             values = ", ".join(map(str, sorted(set(ports))))
-            return f"Tailscale Serve has a route on port {values}. Android pairing requires private HTTPS on port 443."
+            return f"Tailscale Serve has a route on port {values}, but the configured HTTPS origin uses port {expected}."
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
     return None
@@ -51,10 +53,10 @@ def bridge_status(state_path):
         return None, "Private server configuration could not be read."
     url = validated_url(state)
     if not url:
-        return None, "Configure the exact private HTTPS Tailscale Serve address and Passkeys."
-    if state.get("mobile_pairing_enabled") is not True:
-        # There is no panel UI for this capability, so name the exact setting.
-        return None, 'Enable mobile pairing ("mobile_pairing_enabled": true in webconsole/webconsole_state.json), then restart the panel.'
+        return None, "Configure the exact private HTTPS address and Passkeys with webconsole/RDPWebConsole.py private-enable."
+    enable = f"Enable mobile pairing on the server: python webconsole/RDPWebConsole.py private-enable {url[:-1]} --mobile-pairing. Then restart the panel."
+    if state.get("mobile_pairing_enabled") is False:
+        return None, enable
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), DirectHttpsOnly())
     try:
         with opener.open(url + "health", timeout=5) as reply:
@@ -66,7 +68,7 @@ def bridge_status(state_path):
         status = error.code
         error.close()
         hint = _serve_port_hint(url)
-        return None, hint or f"The private panel health check returned HTTP {status}. Check the Tailscale Serve setup."
+        return None, hint or f"The private panel health check returned HTTP {status}. Check the private HTTPS proxy."
     except (urllib.error.URLError, OSError) as error:
         reason = getattr(error, "reason", error)
         if isinstance(reason, ssl.SSLError):
@@ -75,16 +77,18 @@ def bridge_status(state_path):
                 return None, hint
             if isinstance(reason, ssl.SSLCertVerificationError):
                 return None, "The private HTTPS certificate could not be verified. Check the hostname and Windows clock."
-            return None, "Private HTTPS could not complete its TLS handshake. Check the Tailscale Serve route on port 443."
+            return None, "Private HTTPS could not complete its TLS handshake. Check the configured HTTPS proxy."
         if isinstance(reason, socket.gaierror):
-            return None, "The private hostname did not resolve. Check Tailscale and MagicDNS."
-        return None, "The private HTTPS panel is unreachable. Check Tailscale Serve and the Windows panel service."
+            return None, "The private hostname did not resolve. Check your private network and DNS."
+        return None, "The private HTTPS panel is unreachable. Check the HTTPS proxy and the Windows panel service."
     except ValueError:
         return None, "The private panel returned an invalid health response."
     if not isinstance(health, dict) or health.get("ok") is not True or health.get("auth") != "passkey":
         return None, "The private panel did not report healthy Passkey access."
     if health.get("mobile_pairing") is not True:
-        return None, "The running panel has mobile pairing disabled. Check that it loaded the new settings."
+        if health.get("mobile_pairing_supported") is True or health.get("mobile_code_pairing") is False:
+            return None, enable
+        return None, "Update the server suite to enable app pairing."
     if health.get("mobile_code_pairing") is not True:
         return None, "Private HTTPS and mobile pairing are ready. Update the server to enable short-code pairing."
     return url, "Private HTTPS and mobile code pairing are ready."

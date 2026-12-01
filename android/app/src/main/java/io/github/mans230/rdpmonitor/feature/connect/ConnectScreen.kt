@@ -35,7 +35,7 @@ import kotlinx.coroutines.delay
 
 internal fun serverFormError(name: String, address: String): String? = when {
     name.trim().length > 60 -> "Use 60 characters or fewer for the name."
-    runCatching { PrivateOrigin.parse(address) }.isFailure -> "Use your server's private HTTPS .ts.net address."
+    runCatching { PrivateOrigin.parse(address) }.isFailure -> "Use your server's private HTTPS address."
     else -> null
 }
 
@@ -75,7 +75,7 @@ internal fun serverFormError(name: String, address: String): String? = when {
             focus.clearFocus()
             keyboard?.hide()
             val origin = PrivateOrigin.parse(address)
-            val hostLabel = origin.removePrefix("https://").substringBefore('.').take(60)
+            val hostLabel = java.net.URI(origin).host.substringBefore('.').take(60)
             connectAction(name.trim().ifBlank { hostLabel }, origin)
         }
     }
@@ -86,13 +86,22 @@ internal fun serverFormError(name: String, address: String): String? = when {
             when {
                 state.pairingUrl != null -> OnboardingPrimary("Continue in browser", { openBrowser(state.pairingUrl) }, available)
                 state.shortPairingCode != null -> OnboardingPrimary("Cancel pairing", model::cancelPairing, available)
-                else -> OnboardingPrimary("Connect server", { submit(connect) }, available)
+                else -> OnboardingPrimary(if (state.requestedScope == "administration") "Connect server" else "Get pairing code", { submit(connect) }, available)
             }
         }) {
             OnboardingBody(scrollState = formScroll) {
                 Spacer(Modifier.height(31.dp))
                 OnboardingMark(small = true); Spacer(Modifier.height(22.dp))
                 OnboardingHeadline("Add your server.", server = true); Spacer(Modifier.height(32.dp))
+                if (!awaitingApproval && state.requestedScope != "administration") {
+                    Text("Enter the private HTTPS address shown in Pair Phone on Windows, or use its one-time link.", color = Muted)
+                    CossTextButton(onClick = {
+                        val link = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                        error = null
+                        model.receivePairingLink(link)
+                    }, enabled = available) { Text("Paste pairing link") }
+                    Spacer(Modifier.height(12.dp))
+                }
                 BoxWithConstraints {
                 val panelInset = if (maxWidth < 310.dp) 17.dp else 20.dp
                 Surface(color = androidx.compose.ui.graphics.lerp(Ground, Tray, .72f), shape = RoundedCornerShape(16.dp)) {
@@ -100,7 +109,7 @@ internal fun serverFormError(name: String, address: String): String? = when {
                         CossPanel(inset = panelInset) {
                             Column(verticalArrangement = Arrangement.spacedBy(25.dp)) {
                                 CossField("Server name", name, { name = it; error = null; model.clearMessage() }, placeholder = "Optional", labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = labelSize), enabled = available && !awaitingApproval)
-                                CossField("Server address", address, { address = it; error = null; model.clearMessage() }, placeholder = "https://server.tailnet.ts.net", labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = labelSize),
+                                CossField("Server address", address, { address = it; error = null; model.clearMessage() }, placeholder = "https://server.example.net", labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = labelSize),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), enabled = available && !awaitingApproval)
                             }
                         }
@@ -128,10 +137,6 @@ internal fun serverFormError(name: String, address: String): String? = when {
                 if (state.shortPairingCode != null || (!awaitingApproval && state.message != null && state.selected != null)) {
                     CossTextButton(onClick = { submit(model::connectInBrowser) }, enabled = available) { Text("Use browser approval") }
                 }
-                if (!awaitingApproval) CossTextButton(onClick = {
-                    val link = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                    model.receivePairingLink(link)
-                }, enabled = available) { Text("Paste pairing link") }
                 if (state.message != null && state.selected != null && !awaitingApproval) CossTextButton(onClick = { openBrowser(state.selected.origin + "/") }) { Text("Open web panel") }
                 Spacer(Modifier.height(16.dp))
             }

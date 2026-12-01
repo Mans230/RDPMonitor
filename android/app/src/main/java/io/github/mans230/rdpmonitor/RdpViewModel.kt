@@ -129,7 +129,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         if (prompt.working || prompt.error != null || _state.value.busy || _state.value.actionBusy) return
         val invite = prompt.invitation
         val profile = store.profiles().firstOrNull { it.origin == invite.origin }
-            ?: ServerProfile(name = invite.origin.removePrefix("https://").substringBefore('.').take(60),
+            ?: ServerProfile(name = java.net.URI(invite.origin).host.substringBefore('.').take(60),
                 origin = invite.origin)
         val prior = store.session(profile.id)
         if (prior?.scope == "administration" && prior.expiresAt > System.currentTimeMillis()) {
@@ -169,7 +169,8 @@ class RdpViewModel internal constructor(application: Application, private val ap
                     else -> {
                         val message = when (result) {
                             is DataResult.Failed -> result.message
-                            else -> "This server does not support invitation pairing. Use the private address and passkey flow."
+                            else -> (api.health(profile) as? DataResult.Ready)?.value?.takeIf { it.pairingDisabled }?.pairingMessage
+                                ?: "This server does not support invitation pairing. Enter its private address to pair."
                         }
                         _invitationPrompt.value = InvitationPrompt(invite, error = message)
                     }
@@ -265,7 +266,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
 
     fun connectSaved(profile: ServerProfile) {
         if (_state.value.busy || _state.value.actionBusy) return
-        if (store.accountOwner() == null) { _state.update { it.copy(message = "Sign in to your Google account first.") }; return }
+        if (store.accountOwner() == null) { _state.update { it.copy(message = "Choose a workspace first.") }; return }
         val owned = store.profiles().firstOrNull { it.id == profile.id && it.origin == profile.origin } ?: return
         val session = store.session(owned.id)
         _state.update { it.copy(requestedScope = savedConnectionScope(owned, session, System.currentTimeMillis())) }
@@ -281,10 +282,10 @@ class RdpViewModel internal constructor(application: Application, private val ap
     private fun connect(name: String, input: String, forcePair: Boolean, browserOnly: Boolean) {
         if (_state.value.busy || _state.value.actionBusy) return
         val owner = store.accountOwner()
-        if (owner == null) { _state.update { it.copy(message = "Sign in to your Google account first.") }; return }
+        if (owner == null) { _state.update { it.copy(message = "Choose a workspace first.") }; return }
         val scope = _state.value.requestedScope
         val origin = runCatching { PrivateOrigin.parse(input) }.getOrElse {
-            _state.update { state -> state.copy(message = it.message ?: "Check the private server address.") }; return
+            _state.update { state -> state.copy(message = "Enter a valid private HTTPS server address.") }; return
         }
         if (name.trim().length !in 1..60) { _state.update { it.copy(message = "Enter a server name (1–60 characters).") }; return }
         val profile = store.profiles().firstOrNull { it.origin == origin }?.copy(name = name.trim())
@@ -310,7 +311,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                             (scope == "monitoring:read" && hasActiveAdministration(profile))) {
                             refresh(profile)
                         } else if (!health.value.pairingAvailable) {
-                            _state.update { it.copy(message = "Update the server suite to enable app pairing.") }
+                            _state.update { it.copy(message = health.value.pairingMessage) }
                         } else if (browserOnly || scope == "administration") {
                             beginBrowserPairing(profile, scope)
                         } else {
@@ -427,7 +428,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
 
     fun hasPendingPairing() = store.accountOwner() != null && store.pending() != null
     fun callback(uri: String) {
-        if (store.accountOwner() == null) { _state.update { it.copy(message = "Sign in to your Google account before approving a server.") }; return }
+        if (store.accountOwner() == null) { _state.update { it.copy(message = "Choose a workspace before approving a server.") }; return }
         val pending = store.pending()
         if (pending == null && shortCodeAttempt != null) return
         val parsed = runCatching { BrowserPairing.callback(uri, pending, System.currentTimeMillis()) }.getOrElse {

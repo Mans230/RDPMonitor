@@ -1,6 +1,20 @@
 """Public access metadata only: no credential decryption or signed login links."""
 import re
-from urllib.parse import urlsplit
+
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HTTPS_AUTHORITY = re.compile(rf"https://((?:{_LABEL}\.)+[a-z](?:[a-z0-9-]{{0,61}}[a-z0-9])?)(?::([1-9][0-9]{{0,4}}))?")
+
+
+def https_authority(origin):
+    """Return the authority of a canonical HTTPS DNS origin, not its reachability."""
+    match = _HTTPS_AUTHORITY.fullmatch(origin) if isinstance(origin, str) and len(origin) <= 267 else None
+    if not match:
+        return None
+    host, port = match.groups()
+    if len(host) > 253 or host.endswith(".localhost") or (port and (int(port) > 65535 or port == "443")):
+        return None
+    return origin.removeprefix("https://")
 
 
 def validated_url(state):
@@ -11,19 +25,7 @@ def validated_url(state):
     origin = state.get('trusted_proxy_origin')
     if not isinstance(origin, str) or state.get('passkey_origin') != origin:
         return None
-    try:
-        parsed = urlsplit(origin)
-        host = parsed.hostname or ''
-        if (parsed.scheme != 'https' or parsed.username or parsed.password
-                or parsed.port is not None or parsed.path or parsed.query or parsed.fragment
-                or not host.endswith('.ts.net') or len(host) > 253
-                or origin != 'https://' + host
-                or not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
-                           for label in host.split('.'))):
-            return None
-        return origin + '/'
-    except ValueError:
-        return None
+    return origin + '/' if https_authority(origin) else None
 
 
 def monitor_health(root, timeout=15):

@@ -23,10 +23,10 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     }
 }
 
-@Composable fun AccountContent(name: String, email: String, onServers: () -> Unit, onSignOut: () -> Unit) {
+@Composable fun AccountContent(name: String, email: String, local: Boolean, onServers: () -> Unit, onSignOut: () -> Unit) {
     PageTitle("Account", "")
     CossFrame("Your account") { CossPanel {
-        Text(name.ifBlank { "Google account" }, style = MaterialTheme.typography.titleMedium)
+        Text(if (local) "This device" else name.ifBlank { "Google account" }, style = MaterialTheme.typography.titleMedium)
         if (email.isNotBlank()) Text(email, color = Muted)
         WorkspaceLink("Server connections", onServers)
         val appearance = appearanceAction()
@@ -77,11 +77,11 @@ import io.github.mans230.rdpmonitor.ui.theme.*
         }, confirmButton = { CossOutlinedButton(onClick = { inspected = null }, modifier = Modifier.fillMaxWidth()) { Text("Done") } })
     }
     removing?.let { server -> CossDialog(onDismissRequest = { removing = null }, title = { Text("Remove ${server.name}?") },
-        text = { Text("Remove this saved connection from this account on this device. The Windows server is unchanged.") },
+        text = { Text("Remove this saved connection from this workspace. The Windows server is unchanged.") },
         confirmButton = { CossButton(onClick = { model.remove(server); removing = null }, enabled = available, modifier = Modifier.fillMaxWidth()) { Text("Remove server") } },
         dismissButton = { CossOutlinedButton(onClick = { removing = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } }) }
     if (disconnecting) CossDialog(onDismissRequest = { disconnecting = false }, title = { Text("Disconnect ${state.selected?.name}?") },
-        text = { Text("End this server session. Your Google sign-in and saved servers are kept.") },
+        text = { Text("End this server session. Your workspace and saved servers are kept.") },
         confirmButton = { CossButton(onClick = { model.disconnect(); disconnecting = false }, enabled = available, modifier = Modifier.fillMaxWidth()) { Text("Disconnect") } },
         dismissButton = { CossOutlinedButton(onClick = { disconnecting = false }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } })
 }

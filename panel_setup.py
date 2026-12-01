@@ -81,7 +81,8 @@ class SetupService:
     def private_access(state):
         from private_panel import validated_url
         url = validated_url(state)
-        return {"mode": "tailscale", "auth": "passkey", "url": url or "", "configured": bool(url)}
+        return {"mode": "tailscale", "auth": "passkey", "url": url or "", "configured": bool(url),
+                "mobile_pairing_enabled": bool(url) and state.get("mobile_pairing_enabled") is True}
 
     @staticmethod
     def name(value):

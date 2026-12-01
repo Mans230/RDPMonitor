@@ -10,6 +10,7 @@ import io.github.mans230.rdpmonitor.core.security.PendingPairing
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -17,13 +18,25 @@ import javax.crypto.spec.GCMParameterSpec
 
 class DeviceStore(context: Context) {
     private val appContext = context.applicationContext
+    private val identity = appContext.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
     fun accountOwner(): String? {
-        val identity = appContext.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
-        return identity.getString("subject", null)?.takeIf { it.isNotBlank() && it == identity.getString("connector_owner", null) }
+        val owner = identity.getString("connector_owner", null)?.takeIf { it.isNotBlank() } ?: return null
+        return owner.takeIf {
+            identity.getString("subject", null) == owner ||
+                (identity.getString("subject", null) == null && identity.getString("local_owner", null) == owner)
+        }
+    }
+
+    internal fun useLocalOwner(): Boolean {
+        val owner = identity.getString("local_owner", null) ?: "local:${UUID.randomUUID()}"
+        return identity.edit().putString("local_owner", owner).putString("connector_owner", owner)
+            .remove("subject").remove("email").remove("name").commit()
     }
     private val namespace: String get() {
-        val owner = appContext.getSharedPreferences("app_identity", Context.MODE_PRIVATE).getString("connector_owner", "private") ?: "private"
-        return if (owner == "private") "" else "." + java.security.MessageDigest.getInstance("SHA-256").digest(owner.toByteArray()).joinToString("") { "%02x".format(it) }
+        val owner = identity.getString("connector_owner", null)
+        // Keep the legacy private workspace; Google subjects retain their existing namespaces.
+        return if (owner == null || owner == "private" || owner == identity.getString("local_owner", null)) ""
+        else "." + java.security.MessageDigest.getInstance("SHA-256").digest(owner.toByteArray()).joinToString("") { "%02x".format(it) }
     }
     private val profiles get() = appContext.getSharedPreferences("server_profiles$namespace", Context.MODE_PRIVATE)
     private val secrets get() = appContext.getSharedPreferences("encrypted_sessions$namespace", Context.MODE_PRIVATE)

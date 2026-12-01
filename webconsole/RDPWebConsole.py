@@ -21,12 +21,13 @@ from http.cookies import SimpleCookie
 from action_policy import CONFIRMED_ACTIONS, audit_action, confirmation_arguments, requires_confirmation
 from app_icons import get_icon
 from app_history import AppHistory, MAX_APPS, MAX_SAMPLE_AGE, app_from_query
-from proxy_security import serve_context, ProxyRejected
-from mobile_pairing import Pairings, PairingError, READ_PATHS, MANAGE_PATHS
+from mobile_pairing import Pairings, PairingError, READ_PATHS, MANAGE_PATHS, invitation_handoff
 import mobile_files
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(BASE_DIR))
+from proxy_security import serve_context, ProxyRejected
+from private_panel import https_authority
 from audit_store import append_event, read_events, summarize
 from bandwidth import adapter_rates, NetworkHistory
 # Default to the suite root (parent of this webconsole folder) instead of a
@@ -1786,7 +1787,11 @@ class Handler(BaseHTTPRequestHandler):
                     body, origin, sess['actor'], sess['credential_hash']))
             if path == '/api/mobile/v1/invitations':
                 self._usage_context.update(actor=sess['actor'], action='mobile_invite')
-                return self._json(201, _mobile_pairings.invite(addr, sess['actor'], sess['credential_hash']))
+                invite = _mobile_pairings.invite(addr, sess['actor'], sess['credential_hash'])
+                authority = https_authority(origin)
+                if authority is not None:
+                    invite.update(invitation_handoff(invite, authority))
+                return self._json(201, invite)
             self._usage_context.update(actor=sess['actor'], action='mobile_consent')
             if path == '/api/mobile/v1/consent':
                 if type(body.get('approve')) is not bool:
@@ -2047,6 +2052,7 @@ class Handler(BaseHTTPRequestHandler):
             mobile_pairing = self._mobile_enabled()
             return self._json(200, {"ok": True, "ts": time.time(),
                                     "auth": "passkey" if passkey_mode() else "token",
+                                    "mobile_pairing_supported": passkey_mode(),
                                     "mobile_pairing": mobile_pairing, "mobile_code_pairing": mobile_pairing})
         if u.path == "/api/auth/config":
             return self._json(200, {"mode": "passkey" if passkey_mode() else "token",
@@ -2521,7 +2527,7 @@ def main():
             print("Private access setup failed:", str(exc))
             return 1
     if not passkey_mode():
-        print("Configure private access locally first: private-enable https://machine.tailnet.ts.net")
+        print("Configure private access locally first: private-enable https://HOST[:PORT]")
         return 1
     if passkey_mode() and sys.argv[1:2] and sys.argv[1] in (
             "token", "rotate-token", "operator-add", "remote-enable", "remote-disable",
@@ -2603,7 +2609,7 @@ def main():
     if passkey_mode():
         from private_panel import validated_url
         if BIND not in ("127.0.0.1", "::1", "localhost") or not validated_url(STATE):
-            print("Refusing to start: Passkey mode requires loopback binding and an exact Tailscale Serve origin.")
+            print("Refusing to start: Passkey mode requires loopback binding and an exact private HTTPS origin.")
             return 1
         try:
             passkey_store()

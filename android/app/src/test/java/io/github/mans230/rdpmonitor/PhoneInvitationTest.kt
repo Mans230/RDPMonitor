@@ -15,15 +15,18 @@ import org.junit.Test
 
 class PhoneInvitationTest {
     private val token = "A".repeat(43)
-    private val link = "io.github.mans230.rdpmonitor://pair/confirm?host=host.tailnet.ts.net&invite=$token"
+    private val link = "io.github.mans230.rdpmonitor://pair/confirm?host=panel.example.test:8443&invite=$token"
 
     @Test fun onlyExactPrivatePairingLinksAreAccepted() {
         val invitation = PhoneInvitation.parse(link)
-        assertEquals("https://host.tailnet.ts.net", invitation.origin)
+        assertEquals("https://panel.example.test:8443", invitation.origin)
+        assertEquals("https://host.tailnet.ts.net", PhoneInvitation.parse(link.replace("panel.example.test:8443", "host.tailnet.ts.net")).origin)
         assertFalse(invitation.toString().contains(token))
         listOf("$link#fragment", "$link&scope=administration", "$link&invite=$token",
-            link.replace("host.tailnet.ts.net", "public.example.com"),
-            link.replace("host.tailnet.ts.net", "good.tailnet.ts.net%2Fevil"),
+            link.replace("panel.example.test:8443", "panel.example.test:65536"),
+            link.replace("panel.example.test:8443", "panel.example.test%3A8443"),
+            link.replace("panel.example.test:8443", "panel.example.test%2Fevil"),
+            link.replace("panel.example.test:8443", "panel.example.test@evil.test"),
             link.replace("pair/confirm", "auth/callback"),
             link.replace("pair/confirm", "owner@pair/confirm"),
             link.replace("pair/confirm", "pair:443/confirm")).forEach {
@@ -41,7 +44,8 @@ class PhoneInvitationTest {
             val request = chain.request()
             assertEquals(invite.origin, request.header("Origin"))
             assertNull(request.header("Cookie"))
-            assertEquals(invite.origin, "https://${request.url.host}")
+            assertEquals("panel.example.test", request.url.host)
+            assertEquals(8443, request.url.port)
             val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
             val json = Json.parseToJsonElement(body).jsonObject
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("Fixture")

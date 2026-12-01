@@ -443,10 +443,11 @@ kbd{font-family:var(--mono);font-size:10.5px;background:var(--muted);border-radi
       <section class="card setup-wide"><h3>Private panel access</h3>
         <p id="setupRemoteStatus" class="mut" role="status">Checking private access...</p>
         <p><a id="setupPrivateUrl" hidden>Open private panel</a></p>
-        <p>Connect this device to Tailscale, open the private HTTPS address and sign in with your passkey using your fingerprint or device lock.</p>
+        <p><a id="setupPairPhone" href="/mobile/pair-phone" hidden>Pair phone with a code or QR</a></p>
+        <p>Connect this device to your private network, open the HTTPS address and sign in with your passkey using your fingerprint or device lock.</p>
         <p>Register new devices on the sign-in screen. The primary owner receives a Telegram approval request and must match its ID before approving. Passkeys can be revoked locally; no login token is shared through the bot.</p>
         <details><summary>Administrator setup and recovery</summary>
-          <p>Configure Tailscale Serve and the exact private hostname locally on the server. The panel listens on loopback only. Keep RDP available for recovery.</p>
+          <p>Configure the private HTTPS proxy and exact hostname locally on the server. The panel listens on loopback only. Keep RDP available for recovery.</p>
           <p>Use the local commands <code>private-enable</code>, <code>passkey-pending</code>, <code>passkey-approve</code> and <code>passkey-revoke</code>. Public IP access cannot be enabled here.</p>
         </details>
       </section>

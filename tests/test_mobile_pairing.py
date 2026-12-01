@@ -161,7 +161,11 @@ class MobileHTTPTests(unittest.TestCase):
 
     def test_disabled_origin_no_consent_and_revoked_passkey(self):
         self.wc.STATE['mobile_pairing_enabled'] = False
-        self.assertFalse(self.request('GET', '/health')[2]['mobile_pairing'])
+        status, _, health = self.request('GET', '/health')
+        self.assertEqual(status, 200)
+        self.assertEqual(health, {'ok': True, 'ts': health['ts'], 'auth': 'passkey',
+                                  'mobile_pairing_supported': True, 'mobile_pairing': False,
+                                  'mobile_code_pairing': False})
         self.assertEqual(self.request('POST', '/api/mobile/v1/pairings', {})[0], 404)
         self.wc.STATE['mobile_pairing_enabled'] = True
         cookie, csrf, fingerprint = self.owner()
