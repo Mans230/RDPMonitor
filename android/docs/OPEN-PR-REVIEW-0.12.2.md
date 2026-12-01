@@ -2,7 +2,7 @@
 
 This candidate builds from `p0-integration` at `88f1f51`, which already includes
 the native monitoring work from PR #58 at `55ea327`. It adds the compatible
-diagnostic and paused-sample fixes below. No PR was merged to produce this build.
+diagnostic and paused-sample fixes below. PRs #59?62 have since merged upstream; their compatible behavior is reconciled here. This delivery does not merge #58 or #63.
 
 | PR | Reviewed change | Candidate disposition |
 | --- | --- | --- |
@@ -33,9 +33,8 @@ diagnostic and paused-sample fixes below. No PR was merged to produce this build
 
 - Combined Python suite: 466 tests passed with no skips.
 - JavaScript helper suite: 38 tests passed.
-- Android JVM suite: 179 tests passed with no skips.
-- `assembleDebug` succeeded. Final lint and independent review are recorded in
-  the delivery result rather than assumed here.
+- Android JVM suite: 182 passed, zero failures, errors or skips, including AppJourneyTest.
+- `assembleDebug`, `testDebugUnitTest` (including AppJourneyTest), and `lintDebug` passed after the review fixes; lint reports zero errors and 56 warnings. The same full Gradle checks passed again after final baseline reconciliation.
 - Installed the already-pinned optional `qrcode==8.2` test/runtime dependency to
   exercise actual QR output. No production configuration was copied or changed.
 - PR #58's failed CI artifact shows HTTP 429 from Maven Central while fetching
@@ -61,3 +60,15 @@ These are source and fixture checks. Real phone pairing, Android notification
 permission and background scheduling, the system file picker, and live VM
 transfer/monitoring require physical-device acceptance and the matching deployed
 backend. This review/build performs no production rollout or bot restart.
+
+## Final review corrections
+
+The independent review findings were checked against the combined source. The alert-status route precedes the general stats route; automatic connection recovery and a single paused-sample notice are preserved. Added an HTTP regression using a real fixture monitoring session for the alert-status projection.
+
+Diagnostics requires administration. Encrypted snapshot authentication binds account namespace, profile and origin; copied ciphertext from another account is rejected, and the final reduced payload still obeys the cache-size cap. Disconnected live readings have distinct wording from cached readings. Private-enable defaults pairing on, including reconfiguration, with an explicit opt-out. Custom DNS syntax alone is not evidence that an origin is private.
+
+The latest #58 merge is included without adding its older polling loop. Its history API now preserves 401 as SignInRequired, and the sampler/live-telemetry regression is retained. Merge #58 before #63. The draft #57 and unpublished web-console experiment remain separate.
+
+## Delivered artifact
+
+Android 0.12.2, version code 19, development application ID `io.github.mans230.rdpmonitor.dev`. APK SHA-256: `2b3bed50a163eda90d29b2584af86aecef59ec8fad9ff11c63e65aaccee25684`. APK signature verified; signer certificate SHA-256 `cdd1ec1a1e1cef1c99b36e174ed5487aaac01e281d1fbd7c2119197e96b4707a` matches the previous development APK. Phone 320dp overview and tablet 768dp Protection screenshots inspected. All 31 locked runtime dependencies match. Remote CI must pass on the pushed head before merge readiness is claimed.
