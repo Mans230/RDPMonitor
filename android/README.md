@@ -126,13 +126,13 @@ See [the integration plan](docs/INTEGRATION.md) before implementing server suppo
 
 ## Design
 
-Preserves the panel's neutral black and light blue identity. System typography,
-monospaced readings, 48dp controls, scrollable content and fixed-height charts
-address the readability and mobile layout issues raised in the conversation.
+Uses neutral dark and light surfaces, grouped controls and fixed bottom
+navigation. System typography, monospaced readings, scrollable content and
+fixed-height charts support phone and tablet layouts.
 Unknown readings remain absent; a history gap is not rendered as zero traffic.
 
 Validation covers origin isolation, RFC 7636 PKCE, callback expiry/state,
 ambiguous callback rejection, decoding missing versus zero readings, and
 reconciliation of fixture traffic totals. It does not establish production
-WebAuthn interoperability or validate a server pairing endpoint that does not
-exist yet.
+WebAuthn interoperability. Real phone pairing and live private-network access
+require device acceptance against a configured server.
