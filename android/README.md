@@ -22,34 +22,33 @@ future release build. Release signing credentials do not belong in this repo.
 Choose **Explore offline demo** to inspect every native destination without a
 server. All demo screens are explicitly marked; none execute Windows commands.
 
-To check a server, enable Tailscale on the phone, then enter its HTTPS address,
-for example `https://server.example.ts.net`. Only canonical `.ts.net` HTTPS
-origins on port 443 are accepted in this milestone. The real `/health` endpoint
-is checked with normal certificate validation. Saved addresses contain no bot
-tokens. **Open secure web panel** uses the external browser and the existing
-Passkey / Telegram owner approval flow.
+Connect the phone to the server's private network. Use the exact HTTPS DNS
+address displayed in the Windows panel, including any non-default port.
+Tailscale, Headscale and custom private proxy hostnames are supported. TLS
+certificates are verified normally; saved addresses contain no tokens.
 
 ## Pair from Windows
 
-1. Keep Tailscale connected on Windows and Android. Enter the private server
-   address in Android and select **Connect server** to get a five-minute code.
-2. On Windows, open **Pair Phone.cmd** or run `python rdp_suite.py pair-phone`
-   from the installed suite. Sign in with an approved owner passkey if prompted.
-3. Enter the phone's code on that Windows page and approve it. Android finishes
-   monitoring sign-in without opening a phone browser and saves the session.
+1. Select **Get started** in Android to use this device's workspace without
+   Google, or choose the optional Google workspace.
+2. Open **Pair Phone.cmd** on Windows, run `python rdp_suite.py pair-phone`, or
+   select **Pair phone with a code or QR** in the panel's private access setup.
+   Sign in with an approved owner Passkey.
+3. To pair with a code, enter the Windows panel's address in Android, select
+   **Get pairing code**, and approve the displayed code on Windows. The app
+   finishes monitoring sign-in without opening a phone browser.
 
 The APK and Windows server must both support code pairing. Run
 `python rdp_suite.py bridge-check` on Windows to check the running server.
 The launcher refuses to open the pairing page when an older server lacks it.
 Installing only the APK does not add the required server endpoints.
 
-The Windows page also supports **Create pairing link**. Open the link on Android,
-or use **Paste pairing link** in the app, as an alternative to entering a code.
-The owner can revoke sessions on the same Windows pairing page.
-
-Links expire after five minutes and grant monitoring only. Administration
-continues to require its own browser consent. The manual server-address flow
-also remains available.
+Alternatively, select **Pair with a QR code or link** on Windows. Scan with your
+phone camera, open the pairing link on Android, or copy it and use **Paste
+pairing link** in the app. Confirm the server in RDPMonitor. Invitations expire
+after five minutes, can be used once, and grant monitoring only. The owner can
+revoke sessions in the Windows pairing page. Browser Passkey approval remains
+available as a fallback and is required for administration.
 
 ## Implemented
 
@@ -61,11 +60,6 @@ also remains available.
 - Foreground-only polling and retention of previous readings on refresh failure.
 - Keystore-encrypted native session storage and a tested PKCE callback boundary.
 
-For code pairing, enter the private server address in Android and select
-**Connect server**. Open **Pair Phone** on Windows, sign in with the owner's
-passkey, and enter the code shown on the phone. Android completes monitoring
-sign-in when the owner approves. The code is valid for up to five minutes.
-Use browser approval for administration access.
 
 On Windows, run `python rdp_suite.py bridge-check` to check the private HTTPS
 route and running pairing configuration without opening a browser. The suite's
@@ -106,9 +100,8 @@ Native sections use the existing validated server operations and execution gates
 See [management permissions and coverage](docs/MANAGEMENT.md) and
 [the original TEST setup](docs/TEST_PAIRING.md).
 
-Tailscale remains a separate prerequisite. This app does not install it, expose
-the server publicly, or replace it with a shared token. Production deployment is
-performed after automated checks under the owner's standing authorization.
+The app does not install a VPN, expose the server publicly, or use a shared
+token. The server owner sets up the private network and HTTPS proxy separately.
 
 ## Structure
 

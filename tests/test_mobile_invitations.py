@@ -1,4 +1,5 @@
 """Native invitation hand-off: owner-issued single-use link, ordinary PKCE code."""
+import base64
 import concurrent.futures
 import hashlib
 import http.client
@@ -10,6 +11,7 @@ import shutil
 import sys
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'webconsole'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -134,12 +136,12 @@ class MobileInvitationHTTPTests(unittest.TestCase):
         passkey_fixtures.PasskeyHTTPTests.setUp(self)
         self.saved_mobile = self.wc._mobile_pairings
         self.wc._mobile_pairings = Pairings()
-        self.origin = 'https://android-test.tail.ts.net'
+        self.origin = 'https://android-test.example.test:8443'
         self.wc.STATE.update(passkey_origin=self.origin, trusted_proxy_origin=self.origin,
                              passkey_local_test=False, mobile_pairing_enabled=True,
                              passkey_db=str(Path(self.temp.name) / 'mobile-proxy.db'))
         self.store = self.wc.passkey_store()
-        self.proxy = {'Host': 'android-test.tail.ts.net', 'Origin': self.origin,
+        self.proxy = {'Host': 'android-test.example.test:8443', 'Origin': self.origin,
                       'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '100.64.1.1'}
 
     def tearDown(self):
@@ -196,9 +198,13 @@ class MobileInvitationHTTPTests(unittest.TestCase):
         self.assertEqual(self.invite('rdpwc_session=' + mobile_sid, '')[0], 403)
         status, headers, data = self.invite(cookie, csrf)
         self.assertEqual(status, 201)
-        self.assertEqual(set(data), {'invitation', 'expires_in'})
+        self.assertEqual(set(data), {'invitation', 'expires_in', 'link', 'qr_svg'})
         self.assertRegex(data['invitation'], '^' + TOKEN.pattern + '$')
         self.assertEqual(data['expires_in'], 300)
+        self.assertEqual(data['link'], 'io.github.mans230.rdpmonitor://pair/confirm'
+                         '?host=android-test.example.test:8443&invite=' + data['invitation'])
+        svg = ET.fromstring(base64.b64decode(data['qr_svg'], validate=True))
+        self.assertIsNotNone(svg.find('{http://www.w3.org/2000/svg}path'))
         self.assertIn('no-store', headers.get('Cache-Control', ''))
         self.wc.STATE['mobile_pairing_enabled'] = False
         self.assertEqual(self.invite(cookie, csrf)[0], 404)

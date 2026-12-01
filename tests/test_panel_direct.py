@@ -37,7 +37,7 @@ class PrivatePanelBotTests(unittest.TestCase):
 
     def test_missing_or_unsafe_config_has_no_public_or_token_fallback(self):
         invalid=[{},PRIVATE|{'auth_mode':'token'},PRIVATE|{'bind':'0.0.0.0'},PRIVATE|{'passkey_origin':'https://different.tail.ts.net'}]
-        for origin in ('http://server.tail.ts.net','https://server.tail.ts.net/?otp=secret','https://secret@server.tail.ts.net','https://199.47.241.111:8399','https://server.tail.ts.net.evil.test','https://server.tail.ts.net#secret','https://server.tail.ts.net:443','https://server..ts.net'):
+        for origin in ('http://server.tail.ts.net','https://server.tail.ts.net/?otp=secret','https://secret@server.tail.ts.net','https://199.47.241.111:8399','https://server.tail.ts.net#secret','https://server.tail.ts.net:443','https://server..ts.net','https://panel.example.test:65536','https://panel.example.test:','https://panel.example.test?','https://sub.localhost'):
             invalid.append(PRIVATE|{'trusted_proxy_origin':origin,'passkey_origin':origin})
         for state in invalid:
             with self.subTest(state=state):

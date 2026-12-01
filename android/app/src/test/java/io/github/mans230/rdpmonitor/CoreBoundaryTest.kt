@@ -8,17 +8,25 @@ import org.junit.Test
 class CoreBoundaryTest {
     @Test fun privateOriginNormalizesOnlyCanonicalPrivateHttps() {
         assertEquals("https://server.tail.ts.net", PrivateOrigin.parse(" https://SERVER.tail.ts.net:443/ "))
-        listOf("http://server.tail.ts.net", "https://199.47.241.111:8399", "https://server.tail.ts.net.evil.test",
-            "https://secret@server.tail.ts.net", "https://server.tail.ts.net/?token=secret",
-            "https://server.tail.ts.net/panel", "https://server.tail.ts.net#secret", "https://server..ts.net",
-            "https://server.tail.ts.net:8443", "https://localhost").forEach { value ->
+        assertEquals("https://panel.example.net:8443", PrivateOrigin.parse("HTTPS://PANEL.example.net:8443"))
+        assertEquals("https://pc.private.example", PrivateOrigin.parse("https://pc.private.example"))
+        assertEquals("https://pc.private.example:65535", PrivateOrigin.parse("https://pc.private.example:65535"))
+        listOf("http://server.tail.ts.net", "https://199.47.241.111:8399", "https://[::1]",
+            "https://secret@server.tail.ts.net", "https://@server.tail.ts.net", "https://server.tail.ts.net/?token=secret",
+            "https://server.tail.ts.net/panel", "https://server.tail.ts.net#", "https://server..ts.net",
+            "https://server.tail.ts.net?", "https://server.tail.ts.net:", "https://server.tail.ts.net:0",
+            "https://server.tail.ts.net:65536", "https://server.tail.ts.net:08443", "https://localhost",
+            "https://pc.localhost", "https://-pc.example.test", "https://pc_.example.test", "https://pc.example.test.",
+            "https://pc.%65xample.test", "https://${"a".repeat(64)}.example.test").forEach { value ->
             assertTrue("Must reject $value", runCatching { PrivateOrigin.parse(value) }.isFailure)
         }
     }
     @Test fun authorizationCannotSendTheUserToAnotherServer() {
-        val origin = "https://server.tail.ts.net"
+        val origin = "https://server.private.example:8443"
         assertEquals("$origin/mobile/authorize?request=abc", PrivateOrigin.sameServerUrl(origin, "$origin/mobile/authorize?request=abc"))
-        listOf("https://another.tail.ts.net/auth", "http://server.tail.ts.net/auth", "https://server.tail.ts.net@evil.test/auth").forEach {
+        listOf("https://another.private.example:8443/auth", "http://server.private.example:8443/auth",
+            "https://server.private.example/auth", "https://server.private.example:8444/auth",
+            "https://server.private.example@evil.test:8443/auth").forEach {
             assertTrue(runCatching { PrivateOrigin.sameServerUrl(origin, it) }.isFailure)
         }
     }

@@ -75,7 +75,7 @@ class FileTransferApiTest {
         assertNull(privateDesktopAddress(profile.origin, null))
         assertNull(privateDesktopAddress(profile.origin, 65536))
         assertNull(privateDesktopAddress("https://pc.fixture.ts.net?host=bad.example", 3389))
-        assertNull(privateDesktopAddress("https://public.example", 3389))
+        assertEquals("panel.example.net:3389", privateDesktopAddress("https://panel.example.net:9443", 3389))
     }
 
     /** The panel's advertised limits and listing are read as sent; rows this client cannot address are dropped. */

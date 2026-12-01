@@ -17,6 +17,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mans230.rdpmonitor.*
 import io.github.mans230.rdpmonitor.core.security.*
+import io.github.mans230.rdpmonitor.core.storage.DeviceStore
 import io.github.mans230.rdpmonitor.ui.components.*
 import io.github.mans230.rdpmonitor.ui.theme.*
 import kotlinx.coroutines.CancellationException
@@ -28,22 +29,22 @@ internal enum class EntryPage { Welcome, SignIn, Servers, Account, Connection }
 internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boolean = false): EntryPage = when {
     fixture -> page
     !hasAccount -> if (page == EntryPage.SignIn) EntryPage.SignIn else EntryPage.Welcome
-    page == EntryPage.SignIn -> EntryPage.Servers
     else -> page
 }
 
-/** Google identifies the local workspace; only the existing Passkey/PKCE protocol grants server access. */
+/** Workspace identity stays on the phone; only owner approval grants a server session. */
 @Composable fun AppEntry(model: RdpViewModel, openBrowser: (String) -> Unit,
     signIn: suspend (Context, String) -> GoogleProfile = GoogleIdentity::signIn) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("app_identity", Context.MODE_PRIVATE) }
-    var profile by remember { mutableStateOf(preferences.getString("subject", null)?.takeIf { it.isNotBlank() && it == preferences.getString("connector_owner", null) }?.let { GoogleProfile(it, preferences.getString("email", "").orEmpty(), preferences.getString("name", "").orEmpty()) }) }
+    val store = remember { DeviceStore(context) }
+    var owner by remember { mutableStateOf(store.accountOwner()) }
+    var profile by remember { mutableStateOf(preferences.getString("subject", null)?.takeIf { it == owner }?.let {
+        GoogleProfile(it, preferences.getString("email", "").orEmpty(), preferences.getString("name", "").orEmpty())
+    }) }
     val state by model.state.collectAsStateWithLifecycle()
     val invitation by model.invitationPrompt.collectAsStateWithLifecycle()
     var page by key("account-entry-route-v2") { rememberSaveable { mutableStateOf(if (model.hasPendingPairing()) EntryPage.Connection else EntryPage.Welcome) } }
-    LaunchedEffect(invitation, profile) {
-        if (invitation != null && profile == null) page = EntryPage.SignIn
-    }
     var workspaceShell by key("account-shell-v1") { rememberSaveable { mutableStateOf(false) } }
     var signingIn by remember { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -63,6 +64,24 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
     BackHandler(enabled = !signingIn && !state.busy && !state.actionBusy && page == EntryPage.Connection && state.snapshot == null) { leaveConnection() }
     fun backFromWorkspace() { if (page == EntryPage.SignIn) model.dismissInvitation(); page = if (state.snapshot != null) EntryPage.Connection else if (page == EntryPage.Account) EntryPage.Servers else EntryPage.Welcome; message = null }
     BackHandler(enabled = !signingIn && page in setOf(EntryPage.SignIn, EntryPage.Servers, EntryPage.Account)) { backFromWorkspace() }
+    fun selectLocalOwner(): Boolean {
+        if (owner != null) return true
+        if (!store.useLocalOwner()) {
+            message = "Could not save the device workspace. Try again."
+            return false
+        }
+        owner = store.accountOwner()
+        model.appIdentityChanged()
+        return owner != null
+    }
+
+    fun openWorkspace(firstUse: Boolean) {
+        message = null
+        val hasServers = model.state.value.profiles.isNotEmpty()
+        workspaceShell = hasServers
+        page = if (firstUse && !hasServers) EntryPage.Connection else EntryPage.Servers
+    }
+
     fun authenticate() {
         if (page != EntryPage.SignIn || profile != null || signingIn || state.busy || state.actionBusy) return
         signingIn = true; message = null
@@ -72,16 +91,16 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
                 val identity = signIn(context, BuildConfig.GOOGLE_WEB_CLIENT_ID)
                 coroutineContext.ensureActive()
                 if (generation != signInGeneration) return@launch
-                // Re-authenticating the same workspace must not discard its saved server sessions.
-                if (identity.subject != profile?.subject || preferences.getString("connector_owner", null) != identity.subject) {
-                    if (!model.signOutApp()) { message = "Finish the current operation first."; return@launch }
-                    preferences.edit().putString("connector_owner", identity.subject).putString("subject", identity.subject)
-                        .putString("email", identity.email).putString("name", identity.name).commit()
-                    model.appIdentityChanged()
-                } else preferences.edit().putString("email", identity.email).putString("name", identity.name).commit()
+                if (owner != null && !model.signOutApp()) { message = "Finish the current operation first."; return@launch }
+                if (!preferences.edit().putString("connector_owner", identity.subject).putString("subject", identity.subject)
+                        .putString("email", identity.email).putString("name", identity.name).commit()) {
+                    message = "Could not save the Google workspace. Try again."
+                    return@launch
+                }
                 profile = identity
-                workspaceShell = model.state.value.profiles.isNotEmpty()
-                page = if (model.state.value.profiles.isEmpty()) EntryPage.Connection else EntryPage.Servers
+                owner = store.accountOwner()
+                model.appIdentityChanged()
+                openWorkspace(firstUse = true)
             } catch (_: GetCredentialCancellationException) { message = "Sign-in cancelled. Try again." }
             catch (_: NoCredentialException) { message = "Add a Google account to this device, then try again." }
             catch (cancelled: CancellationException) { throw cancelled }
@@ -93,18 +112,22 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
         LocalServerWorkspace provides { if (!state.busy && !state.actionBusy) { model.cancelPairing(); model.closeConnections(); page = EntryPage.Servers } }) {
         Box(Modifier.fillMaxSize()) {
             // Restored navigation is not proof of account ownership.
-            val visiblePage = visibleEntryPage(page, profile != null, state.demo)
+            val visiblePage = visibleEntryPage(if (page == EntryPage.SignIn && profile != null) EntryPage.Servers else page,
+                owner != null, state.demo)
             when (visiblePage) {
-                EntryPage.Welcome -> WelcomePage {
-                    page = if (profile == null) EntryPage.SignIn else EntryPage.Servers
-                    workspaceShell = profile != null
-                    message = null
-                }
+                EntryPage.Welcome -> WelcomePage(
+                    onStart = {
+                        val firstUse = owner == null
+                        if (selectLocalOwner()) openWorkspace(firstUse)
+                    },
+                    onGoogle = if (profile == null) ({ page = EntryPage.SignIn; message = null }) else null,
+                    error = message,
+                )
                 EntryPage.SignIn -> GoogleSignInPage({ model.dismissInvitation(); page = EntryPage.Welcome; message = null }, ::authenticate,
                     !signingIn && BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank(), message ?: if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) "Sign-in is unavailable in this build." else null)
                 EntryPage.Servers, EntryPage.Account -> {
                     val content: @Composable () -> Unit = {
-                        if (page == EntryPage.Account) AccountContent(profile?.name.orEmpty(), profile?.email.orEmpty(),
+                        if (page == EntryPage.Account) AccountContent(profile?.name.orEmpty(), profile?.email.orEmpty(), local = profile == null,
                             onServers = { page = EntryPage.Servers }, onSignOut = { account = true })
                         else ServerWorkspaceContent(state, model,
                             onAdd = { model.startNewServer(); page = EntryPage.Connection },
@@ -121,16 +144,17 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
             }
             if (signingIn) LoadingPage("Signing in", "Choose your Google account.")
             else if (page == EntryPage.Connection && state.busy && state.snapshot == null) LoadingPage("Connecting", state.selected?.name.orEmpty())
-            invitation?.takeIf { profile != null && !signingIn && !account }?.let { prompt ->
+            invitation?.takeIf { !signingIn && !account }?.let { prompt ->
                 CossDialog(onDismissRequest = model::dismissInvitation,
                     title = { Text("Confirm connection") }, text = {
                         Text(prompt.invitation.origin.removePrefix("https://"))
                         Text(prompt.error ?: if (prompt.working) "Verifying the invitation with this server."
                             else "Allow this Android device to read monitoring data from this server.")
+                        if (owner == null && message != null) Text(message.orEmpty())
                     }, confirmButton = {
                         CossButton(onClick = {
                             if (prompt.error != null) model.dismissInvitation()
-                            else {
+                            else if (selectLocalOwner()) {
                                 page = EntryPage.Connection
                                 model.acceptInvitation()
                             }
@@ -143,13 +167,14 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
             }
             if (account) CossDialog(onDismissRequest = { account = false }, title = { Text("Sign out of RDPMonitor?") }, text = {
                 Text(profile?.email.orEmpty())
-                Text("Ends this app's server sessions. Saved servers stay with this account on this device.")
+                Text("Ends this app's server sessions. Saved servers stay in this workspace on this device.")
             }, confirmButton = {
                 CossButton(onClick = {
                     if (model.signOutApp()) {
                         model.dismissInvitation()
-                        preferences.edit().clear().commit(); model.appIdentityChanged(); profile = null; workspaceShell = false; page = EntryPage.Welcome; account = false
-                        scope.launch { runCatching { GoogleIdentity.clear(context) } }
+                        preferences.edit().remove("connector_owner").remove("subject").remove("email").remove("name").commit()
+                        if (profile != null) scope.launch { runCatching { GoogleIdentity.clear(context) } }
+                        model.appIdentityChanged(); owner = null; profile = null; workspaceShell = false; page = EntryPage.Welcome; account = false
                     }
                 }, enabled = !state.actionBusy && !state.busy, modifier = Modifier.fillMaxWidth().testTag("confirm-account-signout")) { Text("Sign out") }
             }, dismissButton = { CossOutlinedButton(onClick = { account = false }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } })

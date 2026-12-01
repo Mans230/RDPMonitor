@@ -77,9 +77,15 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
     }
 }
 
-@Composable fun WelcomePage(onStart: () -> Unit) {
+@Composable fun WelcomePage(onStart: () -> Unit, onGoogle: (() -> Unit)?, error: String?) {
     val narrow = LocalConfiguration.current.screenWidthDp < 350
-    OnboardingScaffold(footer = { OnboardingPrimary("Get started", onStart) }) {
+    OnboardingScaffold(footer = {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            error?.let { Text(it, color = Signal) }
+            OnboardingPrimary("Get started", onStart)
+            if (onGoogle != null) CossTextButton(onClick = onGoogle) { Text("Use a Google workspace") }
+        }
+    }) {
         OnboardingBody(bottomInset = 26, centered = true) {
             BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Image(serverArtwork(), null, Modifier.widthIn(max = 320.dp).fillMaxWidth().height(if (maxWidth < 310.dp) 215.dp else 240.dp))
@@ -99,11 +105,12 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
         OnboardingBody(bottomInset = 65, centered = true) {
             Column(Modifier.padding(horizontal = 4.dp)) {
                 OnboardingMark(); Spacer(Modifier.height(28.dp))
-                OnboardingHeadline("Sign in to\nRDPMonitor.")
+                OnboardingHeadline("Use a Google\nworkspace.")
                 Spacer(Modifier.height(42.dp))
                 CossOutlinedButton(onClick = onSignIn, enabled = enabled, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Image(GoogleMark, null, Modifier.size(20.dp)); Spacer(Modifier.width(12.dp)); Text("Continue with Google")
                 }
+                Text("Optional. Server access still requires owner approval.", color = Muted)
                 error?.let { Spacer(Modifier.height(18.dp)); Text(it, color = Signal, style = MaterialTheme.typography.bodyMedium) }
             }
         }

@@ -250,10 +250,11 @@ The **complete, generated command reference** for every bot command lives in
 
 ## The private WebConsole
 
-The panel uses **Tailscale Serve + Passkey**. It listens on loopback only;
-there is no public IP login page or chat login token. Install and sign in to
-Tailscale on the server and each administrator device, then enable HTTPS Serve
-for the server's MagicDNS name. Use Serve, not public Funnel.
+The panel listens on loopback only and uses HTTPS through a private proxy with
+Passkey sign-in. Tailscale Serve is the default; never use public Funnel.
+A Headscale or custom DNS hostname and non-default HTTPS port also work if the
+proxy preserves the exact Host (including its port), forwards HTTPS, and replaces
+`X-Forwarded-For` with the single tailnet source IP. Keep the proxy private.
 
 Before installing/replacing suite tasks, configure the panel locally as Administrator:
 
@@ -286,6 +287,13 @@ New registrations cannot sign in until approved. Store a second approved passkey
 and retain RDP for recovery. Disable the old panel firewall allow rule after
 verifying the private route. The local installer preserves existing tasks if
 private access or pinned authentication dependencies are missing.
+
+Private setup enables mobile pairing by default. To leave it off, add
+`--no-mobile-pairing` to `private-enable`; this choice survives re-running setup.
+To enable an existing installation, run the same command with `--mobile-pairing`
+and restart the panel. Use **Pair Phone.cmd** (or **Setup → Private panel access**
+in the Windows panel) to approve a phone code or create a five-minute QR/link.
+Install the current `requirements-passkey.txt` to show QR codes.
 
 Commands/program execution and downloads remain disabled by default. Sessions
 expire after 30 minutes; modifying requests require CSRF protection. Revoking a

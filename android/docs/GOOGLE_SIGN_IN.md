@@ -1,6 +1,6 @@
-# Welcome, Google account and connectors (0.6.0)
+# Device and Google workspaces
 
-The first page offers Google sign-in, an explicit private workspace, and the labelled offline demo. A successful Google sign-in opens the RDP connector page. Each connector continues to authorize independently through the existing Tailscale/Passkey browser and PKCE flow. A Google account never grants server administration.
+**Get started** uses a local device workspace. It does not require a Google account or Google Play Services. **Use a Google workspace** is optional and keeps a separate set of server connections. Neither identity authorizes a server API; a server still requires an owner-approved code, an owner-issued invitation, or browser Passkey approval with PKCE.
 
 ## OAuth configuration
 
@@ -17,7 +17,7 @@ Create a separate **Android OAuth client** in the same Google Cloud project as t
 
 Credential Manager performs the Google account chooser. The app generates a fresh random nonce and validates the returned ID token's RSA signature against Google's fixed HTTPS JWKS endpoint, issuer, exact Web-client audience, nonce, expiry, issuance time and verified email. Tokens and private Google credentials are never logged, persisted or sent to an RDP connector. Only the resulting local display profile is cached in app-private storage. This is a local app identity, not a backend login session or connector authorization.
 
-Connectors and encrypted server sessions are partitioned by stable Google subject. The previous private workspace retains its original local connector store. Switching account cancels old reads and clears the old active session credentials; sign-out attempts server logout and clears Credential Manager state. Remote logout may fail when offline; server sessions retain their existing expiry/revocation policy. Operations in progress prevent account changes. Saved addresses are retained in their own workspace; they are not silently copied to another Google account.
+Connectors and encrypted server sessions are partitioned by workspace. A generated UUID identifies the device workspace in app-private storage and retains existing private connections. Google workspaces remain keyed by subject. Switching workspaces stops old reads and ends old server sessions; saved addresses stay in their original workspace. Remote logout can fail when offline, so server-side expiry and revocation still apply. Ongoing operations prevent workspace changes.
 
 ## Motion
 
