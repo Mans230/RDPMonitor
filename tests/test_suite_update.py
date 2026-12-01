@@ -214,5 +214,128 @@ class SuiteUpdateTests(unittest.TestCase):
         self.assertEqual(get.call_args_list[0].kwargs['headers']['Authorization'],'Bearer private-fixture-token')
         self.assertNotIn('Authorization',get.call_args_list[1].kwargs['headers'])
 
+    def test_unhealthy_release_and_rollback_record_bounded_stages(self):
+        _,manifest,files=package()
+        (self.root/'rdp_monitor.py').write_text('# previous')
+        (self.root/'config.json').write_text('{"secret":"old"}')
+        update.atomic(self.root/'.production-version.json',{'commit':'a'*40})
+        runtime=Runtime();runtime.health=mock.Mock(side_effect=update.HealthError('panel_unhealthy'))
+        with self.assertRaises(update.HealthError):self.manager.install(manifest,files,runtime)
+        self.assertEqual((self.root/'rdp_monitor.py').read_text(),'# previous')
+        self.assertEqual((self.root/'config.json').read_text(),'{"secret":"old"}')
+        self.assertEqual(update.read_json(self.root/'.production-version.json')['commit'],'a'*40)
+        journal=update.read_json(self.manager.home/'journal.json')
+        self.assertEqual(journal['phase'],'restored')
+        self.assertEqual(journal['failure_stage'],'panel_unhealthy')
+        self.assertEqual(journal['restore_health'],'panel_unhealthy')
+        state=self.manager.status()['state']
+        self.assertEqual(state['phase'],'rolled_back')
+        self.assertEqual(state['failed_commit'],'b'*40)
+        self.assertEqual(state['failure_stage'],'panel_unhealthy')
+        self.assertEqual(state['recovery_health'],'panel_unhealthy')
+
+    def test_failure_stage_is_a_bounded_code_never_free_text(self):
+        for exc in (RuntimeError('see https://api.github.com/repos/private/secret'),
+                    ValueError('token=private-value'), OSError('C:/private/path'),
+                    update.HealthError('panel_unhealthy'), update.StageError('schedule_failed','x')):
+            stage=update.failure_stage(exc)
+            self.assertIn(stage,update.FAILURE_STAGES)
+            self.assertRegex(stage,r'^[a-z_]{3,40}$')
+            self.assertNotIn('private',stage);self.assertNotIn('github',stage)
+        self.assertEqual(update.failure_stage(update.HealthError('panel_unreachable')),'panel_unreachable')
+
+    def test_repeated_failed_rollbacks_stop_restarting_the_runtime(self):
+        update.atomic(self.manager.home/'journal.json',
+            {'schema':1,'phase':'applying','checkpoint':'rollback-'+'0'*32,
+             'files':['rdp_monitor.py'],'present':['rdp_monitor.py'],
+             'tasks':{'RDPSuite':'Running','RDPSuiteBoot':'Ready','RDPSuiteBackup':'Running'},
+             'commit':'b'*40,'failure_stage':'panel_unhealthy'})
+        runtime=Runtime()
+        with mock.patch.object(self.manager,'restore',side_effect=RuntimeError('rollback still unhealthy')) as restore:
+            for _ in range(3):
+                with self.assertRaises(RuntimeError):self.manager.recover(runtime)
+            self.manager.recover(runtime)
+            self.assertEqual(restore.call_count,3)
+        self.assertEqual(runtime.stops,0);self.assertEqual(runtime.starts,0)
+        state=self.manager.status()['state']
+        self.assertEqual(state['phase'],'blocked')
+        self.assertEqual(state['failure_stage'],'panel_unhealthy')
+
+    def test_run_never_installs_over_a_rollback_that_could_not_finish(self):
+        _,manifest,files=package();self.manager.configure(True,1)
+        update.atomic(self.manager.home/'journal.json',
+            {'schema':1,'phase':'applying','checkpoint':'rollback-'+'0'*32,'files':[],'present':[],
+             'tasks':{'RDPSuite':'Running','RDPSuiteBoot':'Ready','RDPSuiteBackup':'Running'},'commit':'b'*40})
+        runtime=Runtime()
+        with mock.patch.object(self.manager,'restore',side_effect=RuntimeError('nope')), \
+                mock.patch.object(self.manager,'release',return_value=(manifest,files,'fixture')) as release:
+            for _ in range(3):
+                with self.assertRaises(RuntimeError):self.manager.run(runtime)
+            self.manager.run(runtime)
+        release.assert_not_called()
+        self.assertEqual(runtime.stops,0);self.assertEqual(runtime.starts,0)
+        self.assertEqual(self.manager.status()['state']['phase'],'blocked')
+
+    def test_interrupted_recovery_with_unhealthy_runtime_pins_failed_release(self):
+        _, manifest, files = package()
+        runtime = Runtime()
+        self.manager.configure(True, 1)
+        with mock.patch.object(runtime, 'health', side_effect=update.HealthError('panel_unhealthy')):
+            with self.assertRaises(update.HealthError):
+                self.manager.install(manifest, files, runtime)
+            journal = update.read_json(self.manager.home/'journal.json')
+            journal['phase'] = 'applying'
+            update.atomic(self.manager.home/'journal.json', journal)
+            self.manager.state('applying', 'interrupted', failed_commit=None)
+            with self.assertRaises(update.HealthError):
+                self.manager.run(runtime)
+            state = self.manager.status()['state']
+            self.assertEqual(state['phase'], 'rolled_back')
+            self.assertEqual(state['failed_commit'], manifest['commit'])
+            self.assertEqual(state['recovery_health'], 'panel_unhealthy')
+            stops = runtime.stops
+            with mock.patch.object(self.manager, 'release', return_value=(manifest, files, 'fixture')):
+                self.manager.run(runtime)
+            self.assertEqual(runtime.stops, stops)
+
+    def test_incomplete_rollback_never_claims_code_was_restored(self):
+        _, manifest, files = package()
+        runtime = Runtime(fail=True)
+        with mock.patch.object(self.manager, 'restore', side_effect=update.StageError('schedule_failed', 'failed')):
+            with self.assertRaises(RuntimeError):
+                self.manager.install(manifest, files, runtime)
+        state = self.manager.status()['state']
+        self.assertEqual(state['phase'], 'blocked')
+        self.assertIn('rollback is incomplete', state['message'])
+        journal = update.read_json(self.manager.home/'journal.json')
+        self.assertEqual(journal['phase'], 'applying')
+        self.assertEqual(journal['recovery_failure_stage'], 'schedule_failed')
+
+    def test_scheduled_run_preserves_incomplete_rollback_status(self):
+        _, manifest, files = package()
+        self.manager.configure(True, 1)
+        with mock.patch.object(self.manager, 'release', return_value=(manifest, files, 'fixture')), \
+                mock.patch.object(self.manager, 'restore', side_effect=update.StageError('schedule_failed', 'failed')):
+            with self.assertRaises(RuntimeError):
+                self.manager.run(Runtime(fail=True))
+        state = self.manager.status()['state']
+        self.assertEqual(state['phase'], 'blocked')
+        self.assertIn('rollback is incomplete', state['message'])
+
+    def test_health_reports_the_failing_stage_of_the_last_attempt(self):
+        runtime=update.WindowsRuntime(self.root)
+        with mock.patch.object(update.time,'monotonic',side_effect=[0,0,200]), \
+                mock.patch.object(update.time,'sleep'), \
+                mock.patch.object(update,'read_json',return_value={'children':[],'updated':0}):
+            with self.assertRaises(update.HealthError) as error:runtime.health()
+        self.assertEqual(error.exception.stage,'monitor_state_unreadable')
+        self.assertIsInstance(error.exception,RuntimeError)
+        with mock.patch.object(update.time,'monotonic',side_effect=[0,0,200]), \
+                mock.patch.object(update.time,'sleep'), \
+                mock.patch.object(update,'read_json',return_value={'children':{'monitor':7},'updated':__import__('time').time()}), \
+                mock.patch('psutil.pid_exists',return_value=False):
+            with self.assertRaises(update.HealthError) as error:runtime.health()
+        self.assertEqual(error.exception.stage,'monitor_not_running')
+
 
 if __name__=='__main__':unittest.main()

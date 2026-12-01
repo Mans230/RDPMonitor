@@ -19,6 +19,7 @@ import psutil
 
 _SIZE = 32
 _MAX_PNG = 16 * 1024
+_MAX_IMAGE = 512 * 1024
 _MAX_PIDS = 4
 _CACHE_SIZE = 128
 _TTL = 120
@@ -281,15 +282,38 @@ class _PEResources:
         return self.read(self.offset + offset, size)
 
     def children(self, directory, *, subdirectories):
+        """Return this directory's entries keyed by resource ID or resource name.
+
+        Icon groups are frequently stored under a string name (IDI_APPICON,
+        MAINICON) instead of a numeric ID, so a name is a first-class key. A
+        named entry that cannot be read is skipped rather than discarding a
+        file that still holds usable icons.
+        """
         named, numeric = struct.unpack("<HH", self.resource(directory + 12, 4))
         if named + numeric > 512:
             raise ValueError("Too many PE resource entries")
-        entries = self.resource(directory + 16 + named * 8, numeric * 8)
-        return {
-            entry: target & 0x7FFFFFFF
-            for entry, target in struct.iter_unpack("<II", entries)
-            if entry <= 0xFFFF and bool(target & 0x80000000) == subdirectories
-        }
+        entries = self.resource(directory + 16, (named + numeric) * 8)
+        found = {}
+        for entry, target in struct.iter_unpack("<II", entries):
+            if bool(target & 0x80000000) != subdirectories:
+                continue
+            if entry & 0x80000000:
+                name = self.name(entry & 0x7FFFFFFF)
+                if name is not None:
+                    found[name] = target & 0x7FFFFFFF
+            elif entry <= 0xFFFF:
+                found[entry] = target & 0x7FFFFFFF
+        return found
+
+    def name(self, offset):
+        """Read a length-prefixed UTF-16 resource name, or None when unusable."""
+        try:
+            length, = struct.unpack("<H", self.resource(offset, 2))
+            if not 1 <= length <= 128:
+                return None
+            return self.resource(offset + 2, length * 2).decode("utf-16-le", "replace")
+        except (ValueError, UnicodeDecodeError):
+            return None
 
     def payload(self, directory, max_size, language=None):
         entries = self.children(directory, subdirectories=False)
@@ -320,14 +344,19 @@ class _PEResources:
                 if icon_id in icons:
                     choices.append((abs(size - _SIZE), size < _SIZE, -depth, icon_id))
             for _, _, _, icon_id in sorted(choices)[:4]:
-                image, _ = self.payload(icons[icon_id], 512 * 1024, language)
-                if image and _bounded_image(image):
+                image, _ = self.payload(icons[icon_id], _MAX_IMAGE, language)
+                if image and (_bounded_image(image) or _bounded_png(image)):
                     yield image
 
 
 def _bounded_image(image):
-    # Accept only uncompressed icon bitmaps with fully contained color and
-    # transparency planes. Embedded PNGs and other formats fall back.
+    # Accept only uncompressed icon bitmaps whose header accounts for the whole
+    # payload. The color plane and palette must be complete; what follows is the
+    # transparency plane. Windows consumes the geometry rather than the trailing
+    # length, so the plane may be one bit per pixel (the usual layout), a full
+    # byte per pixel (Firefox and other authoring tools), or carry a short pad.
+    # Embedding a payload larger than the plane's own bound leaves room to treat
+    # unrelated bytes as pixels, so the window is closed there.
     if len(image) < 40:
         return False
     header_size, width, height, planes, depth, compression = struct.unpack_from("<IiiHHI", image)
@@ -341,9 +370,48 @@ def _bounded_image(image):
         return False
     rows = height // 2
     pixel_bytes = ((width * depth + 31) // 32) * 4 * rows
-    mask_bytes = ((width + 31) // 32) * 4 * rows
-    total = 40 + 4 * (colors or max_colors) + pixel_bytes + mask_bytes
-    return image_size in (0, pixel_bytes, pixel_bytes + mask_bytes) and len(image) == total
+    masks = (((width + 31) // 32) * 4 * rows, width * rows)
+    total = 40 + 4 * (colors or max_colors) + pixel_bytes
+    return (image_size in (0, pixel_bytes, *(pixel_bytes + mask for mask in masks))
+            and total + min(masks) <= len(image) <= total + max(masks))
+
+
+_PNG_FORMATS = frozenset({(1, 0), (2, 0), (4, 0), (8, 0), (16, 0), (8, 2), (16, 2),
+                          (1, 3), (2, 3), (4, 3), (8, 3), (8, 4), (16, 4), (8, 6), (16, 6)})
+
+
+def _bounded_png(image):
+    # Vista and later store large icon frames as PNG inside RT_ICON, and the
+    # shell renders them. Validate the container without decompressing it: a
+    # complete PNG with verified chunk checksums has no room for the truncated
+    # or spliced bytes a renderer would have to guess about.
+    if not 8 + 33 <= len(image) <= _MAX_IMAGE or image[:8] != _PNG_SIGNATURE:
+        return False
+    offset, data_chunks = 8, 0
+    for index in range(32):
+        if offset > len(image) - 12:
+            return False
+        size, = struct.unpack_from(">I", image, offset)
+        kind = image[offset + 4:offset + 8]
+        if size > len(image) - offset - 12:
+            return False
+        body = image[offset + 8:offset + 8 + size]
+        crc, = struct.unpack_from(">I", image, offset + 8 + size)
+        if crc != zlib.crc32(kind + body) & 0xFFFFFFFF:
+            return False
+        if index == 0:
+            if kind != b"IHDR" or size != 13:
+                return False
+            width, height, depth, color, compression, filtering = struct.unpack_from(">IIBBBB", body)
+            if (not 1 <= width <= 256 or not 1 <= height <= 256 or (depth, color) not in _PNG_FORMATS
+                    or compression or filtering):
+                return False
+        elif kind == b"IDAT":
+            data_chunks += 1
+        elif kind == b"IEND":
+            return size == 0 and data_chunks > 0 and offset + 12 == len(image)
+        offset += 12 + size
+    return False
 
 
 def _extract_png(path):

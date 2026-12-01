@@ -27,6 +27,19 @@ class AppHistoryTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "apps.sqlite3"
 
+    def test_a_database_with_no_schema_is_an_empty_history_not_an_error(self):
+        from app_history import AppHistory
+
+        history = AppHistory(self.path)
+        open(self.path, "wb").close()  # left behind by an interrupted first write
+        self.assertEqual(history.points("worker.exe", now=12003), [])
+        self.path.unlink()
+        sqlite3.connect(self.path).close()  # connected to but never recorded to
+        self.assertEqual(history.points("worker.exe", now=12003), [])
+        self.path.write_bytes(b"fixture database error")
+        with self.assertRaises(sqlite3.DatabaseError):
+            history.points("worker.exe", now=12003)
+
     def test_records_current_minutes_only_and_leaves_gaps(self):
         from app_history import AppHistory
 
@@ -165,6 +178,28 @@ class AppHistoryTests(unittest.TestCase):
             self.assertEqual(wc.LIVE["ts"], 12124)
             self.assertEqual(wc.LIVE["apps"][0]["app"], "worker.exe")
             self.assertIsNone(wc.LAST_ERR)
+
+
+    def test_history_route_answers_an_unwritten_database_with_no_points(self):
+        from app_history import AppHistory
+
+        history = AppHistory(self.path)
+        sqlite3.connect(self.path).close()  # connected to but never recorded to
+        with mock.patch.multiple(wc, STATE={}, BIND="127.0.0.1", APP_HISTORY=history, _sessions={}):
+            with running_console() as server:
+                def request(sid=None):
+                    conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                    try:
+                        headers = {"Cookie": f"rdpwc_session={sid}"} if sid else {}
+                        conn.request("GET", "/api/apps/history?app=worker.exe", headers=headers)
+                        response = conn.getresponse()
+                        return response.status, json.loads(response.read())
+                    finally:
+                        conn.close()
+
+                self.assertEqual(request()[0], 401)
+                sid, _ = wc.create_session("127.0.0.1", mobile=True)
+                self.assertEqual(request(sid), (200, {"points": []}))
 
 
 @contextmanager

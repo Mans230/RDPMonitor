@@ -78,6 +78,80 @@ class FileTransferApiTest {
         assertNull(privateDesktopAddress("https://public.example", 3389))
     }
 
+    /** The panel's advertised limits and listing are read as sent; rows this client cannot address are dropped. */
+    @Test fun limitsAndListingKeepThePanelStateVisible() = runBlocking {
+        val requests = mutableListOf<Request>()
+        val client = PanelApi(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request
+            val response = reply(request, 200)
+            response.body(when (request.url.encodedPath) {
+                "/api/files/v1/roots" ->
+                    """{"roots":[{"id":"transfer","name":"Transfer folder","can_upload":false}],"max_bytes":134217728,"chunk_bytes":1048576}"""
+                else ->
+                    """{"entries":[{"name":"sub","path":"sub","kind":"folder","size":null,"etag":null},{"name":"note.txt","path":"note.txt","kind":"file","size":6,"etag":null},{"name":"stray","path":"elsewhere/stray","kind":"file","size":1,"etag":"x"}],"next_cursor":"sub"}"""
+            }.toResponseBody())
+            response.build()
+        }.build()).FilesConnection(profile) { session }
+
+        assertEquals(DataResult.Ready(TransferLimits(listOf(TransferRoot("transfer", "Transfer folder", false)),
+            134_217_728L, 1_048_576)), client.limits())
+        assertEquals(DataResult.Ready(TransferPage(listOf(
+            TransferEntry("sub", "sub", true, null, null),
+            TransferEntry("note.txt", "note.txt", false, 6, null)), "sub")),
+            client.folder("transfer", "", null))
+        assertEquals("transfer", requests.last().url.queryParameter("root"))
+        assertEquals("", requests.last().url.queryParameter("path"))
+    }
+
+    /** Starting an upload sends the panel's create body with this session's origin and CSRF token. */
+    @Test fun startingAnUploadUsesThePanelsIdAndReceipt() = runBlocking {
+        val id = "FixtureUpload1234"
+        val client = PanelApi(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("POST", request.method)
+            assertEquals("/api/files/v1/uploads", request.url.encodedPath)
+            assertEquals(profile.origin, request.header("Origin"))
+            assertEquals(session.csrf, request.header("X-CSRF-Token"))
+            assertEquals("""{"root":"transfer","path":"nested","name":"my file.txt","size":6}""",
+                Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            reply(request, 201).body("""{"id":"$id","offset":0,"complete":false}""".toResponseBody()).build()
+        }.build()).FilesConnection(profile) { session }
+        assertEquals(DataResult.Ready(StartedUpload(id, RemoteUpload(0, false))),
+            client.startUpload("transfer", "nested", "my file.txt", 6))
+    }
+
+    /** A whole advertised chunk travels as one request; a larger one never leaves the device. */
+    @Test fun aWholeChunkTravelsAndALargerOneNeverLeavesTheDevice() = runBlocking {
+        val id = "FixtureUpload1234"
+        val sent = mutableListOf<Long>()
+        val client = PanelApi(OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("PUT", request.method)
+            assertEquals("/api/files/v1/uploads/$id", request.url.encodedPath)
+            assertEquals("0", request.header("X-RDP-Offset"))
+            val length = request.body!!.contentLength()
+            sent += length
+            reply(request, 200).body("""{"offset":$length,"complete":false}""".toResponseBody()).build()
+        }.build()).FilesConnection(profile) { session }
+
+        val chunk = ByteArray(1_048_576)
+        assertEquals(DataResult.Ready(RemoteUpload(1_048_576, false)), client.uploadChunk(id, 0, chunk, chunk.size))
+        assertEquals(listOf(1_048_576L), sent)
+        val oversized = ByteArray(1_048_576 + 1)
+        assertTrue(client.uploadChunk(id, 0, oversized, oversized.size) is DataResult.Failed)
+        assertEquals(listOf(1_048_576L), sent)
+    }
+
+    /** A resume trusts only the panel's receipt; a record the panel dropped is unavailable, never complete. */
+    @Test fun aResumeReadsThePanelsReceiptOrReportsALostRecord() = runBlocking {
+        val id = "FixtureUpload1234"
+        assertEquals(DataResult.Ready(RemoteUpload(786_432, false)),
+            filesClient(200, """{"offset":786432,"complete":false}""").uploadStatus(id))
+        assertEquals(DataResult.PairingUnavailable,
+            filesClient(404, """{"error":"Upload not found."}""").uploadStatus(id))
+    }
+
     /** One address can answer an old panel, a proxy page or a refused grant; each needs its own state. */
     private fun filesClient(status: Int, body: String? = null, scope: String = "administration") =
         PanelApi(OkHttpClient.Builder().addInterceptor { chain ->

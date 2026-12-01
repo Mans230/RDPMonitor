@@ -127,26 +127,50 @@ class AppIconTests(unittest.TestCase):
         self.process.assert_not_called()
 
 
-def _fixture_executable():
+def _fixture_png(width=32, height=32, depth=8, color=6):
+    # A complete opaque red RGBA PNG: PNG stores R, G, B, A while the bitmap
+    # fixture stores B, G, R, A, so the same red is written differently.
+    rows = (b"\x00" + b"\xff\x00\x00\xff" * width) * height
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def _fixture_executable(group_name=None, name_length=None, bitmap=None):
     # Minimal PE resource file with one 32-bit bitmap and group. It has no code.
-    dib = struct.pack("<IiiHHIIIIII", 40, 32, 64, 1, 32, 0, 0, 0, 0, 0, 0)
-    dib += b"\x00\x00\xff\xff" * (32 * 32) + bytes(4 * 32)
+    # Icon groups are frequently keyed by a resource name instead of a number.
+    default = struct.pack("<IiiHHIIIIII", 40, 32, 64, 1, 32, 0, 0, 0, 0, 0, 0)
+    default += b"\x00\x00\xff\xff" * (32 * 32) + bytes(4 * 32)
+    dib = default if bitmap is None else bitmap
     group = struct.pack("<HHHBBBBHHIH", 0, 1, 1, 32, 32, 0, 0, 1, 32, len(dib), 1)
     resources = bytearray(160)
 
     def directory(offset, *entries):
-        struct.pack_into("<H", resources, offset + 14, len(entries))
+        named = sum(1 for entry, _ in entries if entry & 0x80000000)
+        struct.pack_into("<HH", resources, offset + 12, named, len(entries) - named)
         for index, (entry, target) in enumerate(entries):
             struct.pack_into("<II", resources, offset + 16 + index * 8, entry, target)
+
+    # A named entry stores a length-prefixed UTF-16 name inside the directory.
+    name = None
+    if group_name is not None:
+        name = struct.pack("<H", len(group_name) if name_length is None else name_length)
+        name += group_name.encode("utf-16-le")
+    entry = (0x80000000 | (160 + len(dib) + len(group)), 0x80000068) if name else (1, 0x80000068)
 
     directory(0, (3, 0x80000020), (14, 0x80000050))
     directory(32, (1, 0x80000038))
     directory(56, (1033, 128))
-    directory(80, (1, 0x80000068))
+    directory(80, entry)
     directory(104, (1033, 144))
     struct.pack_into("<II", resources, 128, 0x1000 + 160, len(dib))
     struct.pack_into("<II", resources, 144, 0x1000 + 160 + len(dib), len(group))
     resources.extend(dib + group)
+    if name:
+        resources.extend(name)
 
     pe = bytearray(512)
     pe[:2] = b"MZ"
@@ -161,6 +185,101 @@ def _fixture_executable():
     return pe + resources
 
 
+class BoundedPayloadTests(unittest.TestCase):
+    """A payload is accepted on its own header geometry, and nothing wider."""
+
+    def payload(self, width=32, depth=32, plane=None, *, padding=0, image_size=None, colors=0, header_size=40):
+        rows = width
+        pixel = ((width * depth + 31) // 32) * 4 * rows
+        one_bit = ((width + 31) // 32) * 4 * rows
+        plane = one_bit if plane is None else plane
+        declared = pixel + plane if image_size is None else image_size
+        palette = bytes(4 * (colors or (1 << depth if depth <= 8 else 0)))
+        header = struct.pack("<IiiHHIIIIII", header_size, width, width * 2, 1, depth, 0, declared, 0, 0, colors, 0)
+        return header + palette + bytes(pixel) + bytes(plane) + bytes(padding)
+
+    def test_transparency_plane_may_be_one_bit_or_one_byte_per_pixel(self):
+        self.assertTrue(app_icons._bounded_image(self.payload()))
+        self.assertTrue(app_icons._bounded_image(self.payload(plane=32 * 32)))
+        self.assertTrue(app_icons._bounded_image(self.payload(plane=16 * 16, width=16)))
+        self.assertTrue(app_icons._bounded_image(self.payload(depth=4, colors=16)))
+        self.assertTrue(app_icons._bounded_image(self.payload(depth=1, plane=((32 + 31) // 32) * 4 * 32)))
+
+    def color_plane_end(self, width=32, depth=32, colors=0):
+        palette = 4 * (colors or (1 << depth if depth <= 8 else 0))
+        return 40 + palette + ((width * depth + 31) // 32) * 4 * width
+
+    def test_trailing_bytes_must_still_contain_the_color_plane(self):
+        # Authoring tools pad the resource; Windows reads the geometry either way,
+        # but a payload that stops inside the color plane is not usable.
+        payload = self.payload()
+        self.assertTrue(app_icons._bounded_image(payload))
+        self.assertFalse(app_icons._bounded_image(payload[:-8]))
+        self.assertFalse(app_icons._bounded_image(payload[:self.color_plane_end()]))
+        self.assertTrue(app_icons._bounded_image(payload + bytes(8)))
+        self.assertFalse(app_icons._bounded_image(payload[:self.color_plane_end() - 1]))
+        self.assertFalse(app_icons._bounded_image(payload[:40]))
+
+    def test_a_payload_past_the_transparency_plane_bound_is_rejected(self):
+        self.assertFalse(app_icons._bounded_image(self.payload(padding=32 * 32 + 1)))
+        self.assertFalse(app_icons._bounded_image(self.payload(image_size=2 ** 32 - 1)))
+
+    def test_header_geometry_must_match_the_bitmap(self):
+        self.assertFalse(app_icons._bounded_image(self.payload(header_size=108)))
+        self.assertFalse(app_icons._bounded_image(self.payload(colors=8)))
+        self.assertFalse(app_icons._bounded_image(b""))
+        self.assertFalse(app_icons._bounded_image(b"\x28\x00\x00\x00junk"))
+
+    def test_png_frames_are_validated_as_a_whole_container(self):
+        png = _fixture_png()
+        self.assertTrue(app_icons._bounded_png(png))
+        self.assertFalse(app_icons._bounded_png(b"\x89PNG\r\n\x1a\n" + png[8:-12]))     # no IEND
+        self.assertFalse(app_icons._bounded_png(png[:-12]))                              # truncated
+        self.assertFalse(app_icons._bounded_png(png + b"tail"))                          # trailing bytes
+        self.assertFalse(app_icons._bounded_png(png[:16] + bytes([png[16] ^ 1]) + png[17:]))  # bad checksum
+        self.assertFalse(app_icons._bounded_png(png[:12] + b"XDAT" + png[16:]))          # renamed chunk
+        self.assertFalse(app_icons._bounded_png(_fixture_png(width=512, height=512)))
+        self.assertFalse(app_icons._bounded_png(_fixture_png(depth=8, color=1)))
+        self.assertFalse(app_icons._bounded_png(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64))
+
+
+class ResourceDirectoryTests(unittest.TestCase):
+    """Named icon groups resolve on any platform; only rendering is Windows-only."""
+
+    def setUp(self):
+        runtime = ROOT / "test-runtime"
+        runtime.mkdir(exist_ok=True)
+        directory = tempfile.TemporaryDirectory(dir=runtime)
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def resources(self, **kwargs):
+        path = self.directory / "fixture.exe"
+        path.write_bytes(_fixture_executable(**kwargs))
+        stream = path.open("rb")
+        self.addCleanup(stream.close)
+        return app_icons._PEResources(stream)
+
+    def groups(self, resources):
+        types = resources.children(0, subdirectories=True)
+        return resources.children(types[14], subdirectories=True)
+
+    def test_named_icon_group_resolves_by_resource_name(self):
+        resources = self.resources(group_name="IDI_APPICON")
+        self.assertEqual(list(self.groups(resources)), ["IDI_APPICON"])
+        self.assertEqual([len(image) for image in resources.icon_images()], [4264])
+
+    def test_numeric_icon_group_still_resolves_by_id(self):
+        resources = self.resources()
+        self.assertEqual(list(self.groups(resources)), [1])
+        self.assertEqual([len(image) for image in resources.icon_images()], [4264])
+
+    def test_unreadable_resource_name_is_skipped_without_losing_the_file(self):
+        resources = self.resources(group_name="IDI_APPICON", name_length=0)
+        self.assertEqual(self.groups(resources), {})
+        self.assertEqual(list(resources.icon_images()), [])
+
+
 @unittest.skipUnless(os.name == "nt", "Windows native icon extraction")
 class WindowsIconTests(unittest.TestCase):
     def setUp(self):
@@ -172,15 +291,7 @@ class WindowsIconTests(unittest.TestCase):
         self.path = self.root / "fixture.exe"
         self.path.write_bytes(_fixture_executable())
 
-    def test_native_extraction_returns_only_a_small_rgba_png(self):
-        process = mock.Mock(pid=123)
-        process.name.return_value = self.path.name
-        process.exe.return_value = str(self.path)
-        process.create_time.return_value = 10
-        with mock.patch.object(app_icons.psutil, "Process", return_value=process), mock.patch.dict(
-            app_icons._CACHE, clear=True
-        ):
-            encoded = app_icons.get_icon(self.path.name, [123])
+    def assert_fixture_icon(self, encoded):
         self.assertIsNotNone(encoded)
         png = base64.b64decode(encoded, validate=True)
         self.assertLessEqual(len(png), 16 * 1024)
@@ -191,7 +302,31 @@ class WindowsIconTests(unittest.TestCase):
         self.assertEqual(zlib.decompress(png[41:41 + size]),
                          (b"\x00" + b"\xff\x00\x00\xff" * 32) * 32)
         self.assertEqual(png[45 + size:53 + size], b"\x00\x00\x00\x00IEND")
+
+    def extract(self, **kwargs):
+        self.path.write_bytes(_fixture_executable(**kwargs))
+        process = mock.Mock(pid=123)
+        process.name.return_value = self.path.name
+        process.exe.return_value = str(self.path)
+        process.create_time.return_value = 10
+        with mock.patch.object(app_icons.psutil, "Process", return_value=process), mock.patch.dict(
+            app_icons._CACHE, clear=True
+        ):
+            return app_icons.get_icon(self.path.name, [123])
+
+    def test_native_extraction_returns_only_a_small_rgba_png(self):
+        self.assert_fixture_icon(self.extract())
         self.path.unlink()  # The extraction must release the file handle.
+
+    def test_named_group_and_png_frames_render_the_same_icon(self):
+        # cmd.exe and Git store their group under a name, and Firefox and Git
+        # store frames as PNG; both must produce the icon Windows shows.
+        self.assert_fixture_icon(self.extract(group_name="IDI_APPICON"))
+        self.assert_fixture_icon(self.extract(group_name="MAINICON"))
+        self.assert_fixture_icon(self.extract(bitmap=_fixture_png()))
+
+    def test_a_payload_that_is_neither_bitmap_nor_png_yields_no_icon(self):
+        self.assertIsNone(self.extract(bitmap=b"junk" * 40))
 
     def test_native_open_rejects_non_volume_drive_mappings_before_open(self):
         open_file = mock.Mock()

@@ -42,7 +42,7 @@ class BridgeDiagnosticsTests(unittest.TestCase):
             opener.open.return_value = reply
             self.assertIn("running panel", pair_phone.bridge_status(self.state)[1])
             opener.open.assert_called_once_with(self.origin + "/health", timeout=5)
-            healthy = io.BytesIO(json.dumps(health | {"mobile_pairing": True}).encode())
+            healthy = io.BytesIO(json.dumps(health | {"mobile_pairing": True, "mobile_code_pairing": True}).encode())
             healthy.status = 200
             opener.open.return_value = healthy
             self.assertEqual(pair_phone.bridge_status(self.state)[0], self.origin + "/")

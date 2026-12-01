@@ -83,8 +83,16 @@ class AppHistory:
         except FileNotFoundError:
             return []
         with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-            rows = db.execute("""
-                SELECT t, cpu, ram FROM app_points
-                WHERE app = ? AND t BETWEEN ? AND ? ORDER BY t LIMIT ?
-            """, (app, cutoff, minute, BUCKETS)).fetchall()
+            try:
+                rows = db.execute("""
+                    SELECT t, cpu, ram FROM app_points
+                    WHERE app = ? AND t BETWEEN ? AND ? ORDER BY t LIMIT ?
+                """, (app, cutoff, minute, BUCKETS)).fetchall()
+            except sqlite3.OperationalError as exc:
+                # A database that was connected to but never written has no table
+                # yet. That is an empty history, not a damaged one; only a
+                # genuinely unreadable database is an error.
+                if "no such table" not in str(exc):
+                    raise
+                rows = []
         return [{"t": t, "cpu": cpu, "ram": ram} for t, cpu, ram in rows]

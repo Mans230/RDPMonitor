@@ -53,7 +53,8 @@ def bridge_status(state_path):
     if not url:
         return None, "Configure the exact private HTTPS Tailscale Serve address and Passkeys."
     if state.get("mobile_pairing_enabled") is not True:
-        return None, "Enable mobile pairing in the server configuration, then restart the panel."
+        # There is no panel UI for this capability, so name the exact setting.
+        return None, 'Enable mobile pairing ("mobile_pairing_enabled": true in webconsole/webconsole_state.json), then restart the panel.'
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), DirectHttpsOnly())
     try:
         with opener.open(url + "health", timeout=5) as reply:
@@ -85,7 +86,7 @@ def bridge_status(state_path):
     if health.get("mobile_pairing") is not True:
         return None, "The running panel has mobile pairing disabled. Check that it loaded the new settings."
     if health.get("mobile_code_pairing") is not True:
-        return url, "Private HTTPS and mobile pairing are ready. Update the server to enable short-code pairing."
+        return None, "Private HTTPS and mobile pairing are ready. Update the server to enable short-code pairing."
     return url, "Private HTTPS and mobile code pairing are ready."
 
 

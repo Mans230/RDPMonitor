@@ -190,6 +190,69 @@ class CodePairingHTTPTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertNotIn('Set-Cookie', headers)
 
+    def test_phone_needs_no_browser_session_and_gains_only_scoped_pkce_access(self):
+        """The owner approves in a browser; the phone never receives a browser credential."""
+        cookie, csrf, _fingerprint = self.owner()
+        phone = {'X-Forwarded-For': '100.64.1.7'}
+        verifier = secrets.token_urlsafe(32)
+
+        status, headers, start = self.request('POST', '/api/mobile/v1/code/start', start_body(verifier), headers=phone)
+        self.assertEqual(status, 201)
+        self.assertNotIn('Set-Cookie', headers)
+        self.assertEqual(set(start), {'request', 'confirmation_code', 'expires_in'})
+
+        status, headers, pending = self.request('POST', '/api/mobile/v1/code/status',
+            {'request': start['request'], 'code_verifier': verifier}, headers=phone)
+        self.assertEqual((status, pending), (200, {'status': 'pending'}))
+        self.assertNotIn('Set-Cookie', headers)
+
+        # The owner approves from the desktop browser with their passkey session.
+        self.assertEqual(self.request('POST', '/api/mobile/v1/code/approve',
+            {'confirmation_code': start['confirmation_code']}, cookie, {'X-CSRF-Token': csrf})[0], 200)
+
+        status, headers, approved = self.request('POST', '/api/mobile/v1/code/status',
+            {'request': start['request'], 'code_verifier': verifier}, headers=phone)
+        self.assertEqual((status, set(approved)), (200, {'status', 'code'}))
+        self.assertEqual(approved['status'], 'approved')
+        self.assertNotIn('Set-Cookie', headers)
+
+        exchange = {'code': approved['code'], 'code_verifier': verifier, 'redirect_uri': REDIRECT}
+        status, headers, session = self.request('POST', '/api/mobile/v1/exchange', exchange, headers=phone)
+        self.assertEqual(status, 200)
+        self.assertEqual(session['scope'], 'monitoring:read')
+        self.assertIn('HttpOnly', headers['Set-Cookie'])
+        self.assertIn('Secure', headers['Set-Cookie'])
+        mobile = headers['Set-Cookie'].split(';')[0]
+
+        self.assertEqual(self.request('GET', '/api/stats', cookie=mobile, headers=phone)[0], 200)
+        self.assertEqual(self.request('GET', '/api/setup', cookie=mobile, headers=phone)[0], 403)
+        self.assertEqual(self.request('GET', '/api/mobile/v1/sessions', cookie=mobile, headers=phone)[0], 403)
+
+        # Replay from the same phone and from another address both fail.
+        self.assertEqual(self.request('POST', '/api/mobile/v1/exchange', exchange, headers=phone)[0], 403)
+        self.assertEqual(self.request('POST', '/api/mobile/v1/exchange', exchange,
+                                      headers={'X-Forwarded-For': '100.64.1.8'})[0], 403)
+        self.assertEqual(self.request('POST', '/api/mobile/v1/code/status',
+                                      {'request': start['request'], 'code_verifier': verifier}, headers=phone)[0], 403)
+
+    def test_approved_code_that_is_never_collected_expires(self):
+        cookie, csrf, _fingerprint = self.owner()
+        phone = {'X-Forwarded-For': '100.64.1.9'}
+        clock = {'now': 1000}
+        self.wc._mobile_pairings = Pairings(clock=lambda: clock['now'])
+        verifier = secrets.token_urlsafe(32)
+        _, _, start = self.request('POST', '/api/mobile/v1/code/start', start_body(verifier), headers=phone)
+        approval = {'confirmation_code': start['confirmation_code']}
+        self.assertEqual(self.request('POST', '/api/mobile/v1/code/approve', approval, cookie,
+                                      {'X-CSRF-Token': csrf})[0], 200)
+        self.assertEqual(self.request('POST', '/api/mobile/v1/code/status',
+            {'request': start['request'], 'code_verifier': verifier}, headers=phone)[0], 200)
+        clock['now'] += start['expires_in'] + 1
+        self.assertEqual(self.request('POST', '/api/mobile/v1/code/status',
+            {'request': start['request'], 'code_verifier': verifier}, headers=phone)[0], 403)
+        self.assertEqual(self.request('POST', '/api/mobile/v1/code/approve', approval, cookie,
+                                      {'X-CSRF-Token': csrf})[0], 404)
+
 
 if __name__ == '__main__':
     unittest.main()

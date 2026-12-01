@@ -28,7 +28,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
 
-private sealed class Transfer(val temp: File) {
+internal sealed class Transfer(val temp: File) {
     class Download(temp: File, val root: TransferRoot, val entry: TransferEntry, val output: Uri) : Transfer(temp) {
         var tag: String? = entry.etag
     }
@@ -38,7 +38,7 @@ private sealed class Transfer(val temp: File) {
     }
 }
 
-private data class Progress(val current: Long = 0, val total: Long? = null) {
+internal data class Progress(val current: Long = 0, val total: Long? = null) {
     val fraction get() = total?.takeIf { it > 0 }?.let { (current.toDouble() / it).toFloat().coerceIn(0f, 1f) }
 }
 
@@ -141,7 +141,7 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
                 resultMessage = if (task is Transfer.Download) "Download saved." else "Upload complete."
                 draft = null
                 if (task is Transfer.Upload) reload++
-            } else resultMessage = transferMessage(result)
+            } else resultMessage = transferMessage(result, limits is DataResult.Ready)
         }
     }
 
@@ -177,7 +177,7 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
                     entries = (if (cursor == null) page.value.entries else entries + page.value.entries).distinctBy { it.path }
                     nextCursor = page.value.nextCursor?.takeUnless { it == cursor }
                 }
-                else -> error = transferMessage(page)
+                else -> error = transferMessage(page, limits is DataResult.Ready)
             }
         } finally { loading = false }
     }
@@ -282,7 +282,7 @@ private suspend fun download(client: PanelApi.FilesConnection, resolver: Content
     return DataResult.Ready(Unit)
 }
 
-private suspend fun upload(client: PanelApi.FilesConnection, resolver: ContentResolver, task: Transfer.Upload,
+internal suspend fun upload(client: PanelApi.FilesConnection, resolver: ContentResolver, task: Transfer.Upload,
     limits: TransferLimits, progress: MutableStateFlow<Progress>): DataResult<Unit> {
     if (task.name == null) {
         val name = withContext(Dispatchers.IO) {
@@ -310,8 +310,7 @@ private suspend fun upload(client: PanelApi.FilesConnection, resolver: ContentRe
     }
     val size = task.temp.length()
     if (size > limits.maxBytes) return DataResult.Failed("This file exceeds the transfer limit.")
-    val existing = task.id
-    val status: DataResult<RemoteUpload> = if (existing == null) {
+    suspend fun beginUpload(): DataResult<RemoteUpload> =
         when (val started = client.startUpload(task.root.id, task.path, task.name.orEmpty(), size)) {
             is DataResult.Ready -> {
                 task.id = started.value.id
@@ -321,7 +320,14 @@ private suspend fun upload(client: PanelApi.FilesConnection, resolver: ContentRe
             DataResult.PairingUnavailable -> DataResult.PairingUnavailable
             DataResult.SignInRequired -> DataResult.SignInRequired
         }
-    } else client.uploadStatus(existing)
+    // An expired upload record can be staged again from the local copy. An expired session
+    // requires sign-in instead; it must never trigger a new upload automatically.
+    val existing = task.id
+    val status: DataResult<RemoteUpload> = if (existing == null) beginUpload() else
+        when (val resumed = client.uploadStatus(existing)) {
+            DataResult.PairingUnavailable -> beginUpload()
+            else -> resumed
+        }
     val remote = when (status) {
         is DataResult.Ready -> status.value
         is DataResult.Failed -> return status
@@ -357,8 +363,14 @@ private suspend fun upload(client: PanelApi.FilesConnection, resolver: ContentRe
     return DataResult.Ready(Unit)
 }
 
-private fun transferMessage(result: DataResult<*>) = when (result) {
-    DataResult.PairingUnavailable -> "This server does not offer file transfers yet."
+/**
+ * One honest line per transfer failure. Once this server has answered the transfer API, a later
+ * "unavailable" reply means the file, folder or upload record is gone, not that transfers are missing.
+ */
+private fun transferMessage(result: DataResult<*>, apiPresent: Boolean) = when (result) {
+    DataResult.PairingUnavailable -> if (apiPresent)
+        "The requested file, folder or upload is no longer available. Refresh the folder and try again."
+        else "This server does not offer file transfers yet."
     DataResult.SignInRequired -> "Reconnect to the server to use its files."
     is DataResult.Failed -> result.message
     is DataResult.Ready -> ""

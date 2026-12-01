@@ -1,8 +1,9 @@
 # RDPMonitor for Android
 
 Native Kotlin / Jetpack Compose companion, developed separately from the Windows
-runtime. Version 0.4.0 corrects navigation, pairing, session recovery, operation
-feedback and form behavior from the UX review. See [UX corrections](docs/UX_FIXES.md)
+runtime. Version 0.12.1 includes compact navigation, code pairing, scoped transfers,
+live metrics and application history. It also recovers expired uploads from the
+staged local copy. See [UX corrections](docs/UX_FIXES.md)
 and [native management](docs/MANAGEMENT.md).
 
 ## Run it
@@ -30,15 +31,21 @@ Passkey / Telegram owner approval flow.
 
 ## Pair from Windows
 
-1. On a private server with mobile pairing enabled, open **Pair Phone.cmd** from
-   a source checkout, or run `python rdp_suite.py pair-phone` from the installed suite.
-   This opens the private pairing page. Sign in with an approved owner passkey
-   if prompted.
-2. Select **Create pairing link** and open the one-time link on your Android
-   device. If needed, copy it on Android and choose **Paste pairing link** on
-   the app's Connect server screen. Keep Tailscale connected.
-3. Select **Connect** in the app after checking the server name. The owner can
-   revoke a session on the pairing page from the same passkey that issued it.
+1. Keep Tailscale connected on Windows and Android. Enter the private server
+   address in Android and select **Connect server** to get a five-minute code.
+2. On Windows, open **Pair Phone.cmd** or run `python rdp_suite.py pair-phone`
+   from the installed suite. Sign in with an approved owner passkey if prompted.
+3. Enter the phone's code on that Windows page and approve it. Android finishes
+   monitoring sign-in without opening a phone browser and saves the session.
+
+The APK and Windows server must both support code pairing. Run
+`python rdp_suite.py bridge-check` on Windows to check the running server.
+The launcher refuses to open the pairing page when an older server lacks it.
+Installing only the APK does not add the required server endpoints.
+
+The Windows page also supports **Create pairing link**. Open the link on Android,
+or use **Paste pairing link** in the app, as an alternative to entering a code.
+The owner can revoke sessions on the same Windows pairing page.
 
 Links expire after five minutes and grant monitoring only. Administration
 continues to require its own browser consent. The manual server-address flow

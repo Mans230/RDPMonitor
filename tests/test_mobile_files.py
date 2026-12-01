@@ -268,6 +268,88 @@ class MobileFilesTests(unittest.TestCase):
         self.assertTrue(self.request("GET", "roots", session=admin)[2]["roots"][0]["can_upload"])
         self.assertFalse(self.request("GET", "roots", session=monitor)[2]["roots"][0]["can_upload"])
 
+    def upload_in_chunks(self, name, payload, upload=None):
+        """Send a payload the way the phone does: fixed 1 MiB chunks, offset after every receipt."""
+        upload = upload or self.start(name=name, size=len(payload))[2]["id"]
+        for offset in range(0, len(payload), self.wc.mobile_files.CHUNK_BYTES):
+            piece = payload[offset:offset + self.wc.mobile_files.CHUNK_BYTES]
+            receipt = {"offset": offset + len(piece), "complete": offset + len(piece) == len(payload)}
+            self.assertEqual(self.put(upload, offset, piece)[2], receipt)
+        return upload
+
+    def test_multi_chunk_upload_reports_every_offset_and_commits_once(self):
+        payload = bytes(index % 251 for index in range(2 * self.wc.mobile_files.CHUNK_BYTES + 7))
+        status, _, created = self.start(name="multi.bin", size=len(payload))
+        self.assertEqual((status, created["offset"], created["complete"]), (201, 0, False))
+        upload = self.upload_in_chunks("multi.bin", payload, created["id"])
+        self.assertEqual(self.request("GET", "uploads/" + upload)[2],
+                         {"offset": len(payload), "complete": True})
+        self.assertEqual((self.root / "multi.bin").read_bytes(), payload)
+        self.assertEqual([row for row in self.request("GET", "list?root=transfer&path=")[2]["entries"]
+                          if row["name"] == "multi.bin"],
+                         [dict(name="multi.bin", path="multi.bin", kind="file", size=len(payload), etag=None)])
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["multi.bin"])
+
+    def test_download_resumes_at_a_chunk_boundary_with_a_stable_validator(self):
+        chunk = self.wc.mobile_files.CHUNK_BYTES
+        payload = bytes((index * 7 + 11) % 256 for index in range(chunk + 5))
+        self.upload_in_chunks("resume.bin", payload)
+        route = "download?" + urlencode({"root": "transfer", "path": "resume.bin"})
+        status, headers, data = self.request("GET", route, raw=True)
+        self.assertEqual((status, data, headers["Content-Length"]), (200, payload, str(len(payload))))
+        tag = headers["ETag"]
+        self.assertEqual(self.request("GET", route, raw=True)[1]["ETag"], tag)
+        status, headers, data = self.request("GET", route, headers={"Range": "bytes=%d-" % chunk,
+                                                                   "If-Match": tag}, raw=True)
+        self.assertEqual((status, data), (206, payload[chunk:]))
+        self.assertEqual(headers["Content-Range"], "bytes %d-%d/%d" % (chunk, len(payload) - 1, len(payload)))
+        self.assertEqual(self.request("GET", route, headers={"Range": "bytes=3-", "If-Match": tag}, raw=True)[2],
+                         payload[3:])
+        (self.root / "resume.bin").write_bytes(b"changed")
+        self.assertEqual(self.request("GET", route, headers={"Range": "bytes=1-", "If-Match": tag})[0], 412)
+
+    def test_upload_chunk_size_and_declared_size_are_bounded_on_the_wire(self):
+        # A body over the advertised chunk is refused before it is read, so keep the rejected body
+        # tiny: an in-flight megabyte would be reset rather than answered.
+        with mock.patch.object(self.wc.mobile_files, "CHUNK_BYTES", 8):
+            upload = self.start(name="chunk.bin", size=16)[2]["id"]
+            self.assertEqual(self.put(upload, 0, b"a" * 8)[2], {"offset": 8, "complete": False})
+            status, _, body = self.put(upload, 8, b"a" * 9)
+            self.assertEqual((status, body["error"]), (413, "Request body is too large."))
+            self.assertEqual(self.put(upload, 8, b"a" * 8)[2], {"offset": 16, "complete": True})
+        self.assertEqual((self.root / "chunk.bin").read_bytes(), b"a" * 16)
+        upload = self.start(name="short.bin", size=3)[2]["id"]
+        self.assertEqual(self.put(upload, 0, b"abcd")[0], 409)
+        self.assertEqual(self.put(upload, 0, b"abc")[2], {"offset": 3, "complete": True})
+        self.assertEqual((self.root / "short.bin").read_bytes(), b"abc")
+
+    def test_expired_upload_record_disappears_and_the_name_can_be_uploaded_again(self):
+        stale = self.start(name="retry.bin", size=4)[2]["id"]
+        self.assertEqual(self.put(stale, 0, b"ab")[2], {"offset": 2, "complete": False})
+        self.now += 3600
+        self.files.expire()
+        self.assertEqual(self.request("GET", "uploads/" + stale)[0], 404)
+        self.assertEqual(self.put(stale, 2, b"cd")[0], 404)
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), [])
+        status, _, created = self.start(name="retry.bin", size=2)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.put(created["id"], 0, b"cd")[2], {"offset": 2, "complete": True})
+        self.assertEqual((self.root / "retry.bin").read_bytes(), b"cd")
+
+    def test_listing_hides_staging_names_and_round_trips_unicode_names(self):
+        name = "\u0645\u0647\u0645-\u00e9\u00e0\U0001F680.txt"
+        staging = self.wc.mobile_files.PART_PREFIX + "A" * 24
+        (self.root / name).write_bytes(b"data")
+        (self.root / staging).write_bytes(b"partial")
+        listing = self.request("GET", "list?root=transfer&path=")[2]
+        self.assertEqual([row["name"] for row in listing["entries"]], [name])
+        route = "download?" + urlencode({"root": "transfer", "path": name})
+        self.assertEqual(self.request("GET", route, raw=True)[2], b"data")
+        self.assertEqual(self.request("GET", "download?" + urlencode({"root": "transfer", "path": staging}))[0], 400)
+        upload = self.start(name=name + "x", size=4)[2]["id"]
+        self.assertEqual(self.put(upload, 0, b"data")[2], {"offset": 4, "complete": True})
+        self.assertEqual((self.root / (name + "x")).read_bytes(), b"data")
+
     def test_upload_accepts_a_whole_chunk_and_commits_the_tail(self):
         from mobile_files import CHUNK_BYTES
         size = CHUNK_BYTES + 3
