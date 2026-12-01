@@ -90,6 +90,16 @@ class SetupTests(unittest.TestCase):
                 self.s.execute({'op':'remote','mode':mode,'ips':['203.0.113.1']},'x')
         self.m._run_webconsole_cli.assert_not_called()
 
+    def test_pair_phone_link_visibility_uses_valid_private_state_and_opt_in(self):
+        origin = 'https://panel.example.test:8443'
+        settings = {'auth_mode': 'passkey', 'bind': '127.0.0.1',
+                    'passkey_origin': origin, 'trusted_proxy_origin': origin}
+        self.assertFalse(self.s.private_access(settings)['mobile_pairing_enabled'])
+        ready = self.s.private_access(settings | {'mobile_pairing_enabled': True})
+        self.assertEqual(ready['url'], origin + '/')
+        self.assertTrue(ready['mobile_pairing_enabled'])
+        self.assertFalse(self.s.private_access(settings | {'bind': '0.0.0.0', 'mobile_pairing_enabled': True})['mobile_pairing_enabled'])
+
     def test_provider_questions_resume_without_publishing_secret_answers(self):
         self.s.jobs['x']={'id':'x','state':'running'}
         response={'State':'next','Option':{'Name':'config_token','IsPassword':True,'Default':'secret-default'}}

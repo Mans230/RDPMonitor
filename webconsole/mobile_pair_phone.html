@@ -11,6 +11,7 @@ button:disabled{opacity:.5;cursor:default}input{width:100%;box-sizing:border-box
 label{display:block;margin:.75rem 0 .25rem}summary{cursor:pointer}
 .actions{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center;margin-top:.7rem}
 .session{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.85rem}
+#qr{display:block;width:min(100%,15rem);height:auto;margin:.75rem 0;image-rendering:pixelated}
 [hidden]{display:none!important}
 </style></head>
 <body><main>
@@ -26,20 +27,22 @@ label{display:block;margin:.75rem 0 .25rem}summary{cursor:pointer}
 <p id="passkeyStatus" role="status"></p><p id="loginErr" role="alert"></p></div></section>
 <section id="pairing" hidden><h2>Connect your Android device</h2>
 <form id="approveCode">
-<p>Enter the pairing code shown in RDPMonitor on your Android device to grant monitoring access.</p>
+<h2>Approve a code</h2>
+<p>In RDPMonitor on Android, select <strong>Get pairing code</strong> for the server address above. Enter the code here within five minutes to grant monitoring access.</p>
 <label for="pairingCode">Pairing code</label>
 <input id="pairingCode" type="text" required maxlength="9" placeholder="ABCD-1234" autocomplete="off" autocapitalize="characters" spellcheck="false">
 <div class="actions"><button id="approve" type="submit">Approve pairing</button></div>
 <p id="codeStatus" role="status"></p><p id="codeError" role="alert"></p>
 </form>
 <details>
-<summary>Pair with a link</summary>
-<p>Create a one-time link for monitoring access. The link is valid for five minutes.</p>
+<summary>Pair with a QR code or link</summary>
+<p>Create a one-time invitation for monitoring access. It expires in five minutes. Anyone with it can claim it, so only share it with the phone you are pairing.</p>
 <button id="issue">Create pairing link</button>
 <div id="invite" hidden>
+<img id="qr" alt="One-time RDPMonitor pairing QR code" width="240" height="240" hidden>
 <label for="link">One-time pairing link</label><input id="link" readonly autocomplete="off" spellcheck="false">
 <div class="actions"><button id="copy">Copy link</button><a id="open">Open in RDPMonitor</a></div>
-<p>On your phone, open the link and confirm the server name. If your phone opens the link as text, copy it and choose Paste pairing link in RDPMonitor.</p>
+<p>Scan the QR code with your phone camera or open the link on your phone. Confirm the server in RDPMonitor. If the link opens as text, copy it and choose <strong>Paste pairing link</strong> in RDPMonitor.</p>
 </div>
 <p id="status" role="status"></p>
 </details>
@@ -51,7 +54,7 @@ label{display:block;margin:.75rem 0 .25rem}summary{cursor:pointer}
 'use strict';
 const el = id => document.getElementById(id);
 let csrf = '', timer = null;
-el('server').textContent = location.hostname;
+el('server').textContent = location.origin;
 async function authRequest(path, options) {
     const response = await fetch(path, {credentials: 'same-origin', cache: 'no-store', ...options});
     return {response, data: await response.json()};
@@ -68,6 +71,8 @@ function clearInvite() {
     timer = null;
     el('link').value = '';
     el('open').removeAttribute('href');
+    el('qr').removeAttribute('src');
+    el('qr').hidden = true;
     el('invite').hidden = true;
     el('issue').disabled = false;
 }
@@ -130,15 +135,20 @@ el('issue').onclick = async () => {
     el('error').textContent = '';
     try {
         const data = await checked('/api/mobile/v1/invitations', {});
-        if (!/^[a-z0-9.-]{1,253}$/.test(location.hostname) ||
-            !/^[A-Za-z0-9_-]{43}$/.test(data.invitation) ||
-            !Number.isInteger(data.expires_in) || data.expires_in < 1 || data.expires_in > 300)
+        const link = 'io.github.mans230.rdpmonitor://pair/confirm?host=' + location.host + '&invite=' + data.invitation;
+        if (!/^[A-Za-z0-9_-]{43}$/.test(data.invitation) || data.link !== link ||
+            !Number.isInteger(data.expires_in) || data.expires_in < 1 || data.expires_in > 300 ||
+            (data.qr_svg !== null && (typeof data.qr_svg !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.qr_svg))))
             throw new Error('The server returned an invalid invitation.');
-        const link = 'io.github.mans230.rdpmonitor://pair/confirm?host=' + location.hostname + '&invite=' + data.invitation;
         el('link').value = link;
         el('open').href = link;
+        if (data.qr_svg) {
+            el('qr').src = 'data:image/svg+xml;base64,' + data.qr_svg;
+            el('qr').hidden = false;
+        }
         el('invite').hidden = false;
-        el('status').textContent = 'Link ready. Share it directly with your phone.';
+        el('status').textContent = data.qr_svg ? 'Scan with your phone or share the link directly.'
+            : 'Link ready. To show a QR code, install the current private-panel dependencies and restart the panel.';
         timer = setTimeout(() => {
             clearInvite();
             el('status').textContent = 'The link expired. Create a new one to try again.';

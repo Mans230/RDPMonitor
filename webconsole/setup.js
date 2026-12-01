@@ -98,9 +98,10 @@ async function loadSetup(reset=false){
     for(const f of images.files){const row=document.createElement('div');row.className='setup-image';const label=document.createElement('div');label.textContent=f.path+' · '+hb(f.size)+' · '+new Date(f.modified*1000).toLocaleString();row.append(label);for(const [text,op] of [['Upload','image_upload'],['Share link','image_link']]){const button=document.createElement('button');button.className='btn';button.textContent=text;button.disabled=active;button.onclick=()=>setupDo(op,{path:f.path},op==='image_link'?'Create a public share link for this uploaded image?':'Upload '+f.path+' to the saved image destination?');row.append(button)}$('setupImageFiles').append(row)}
     if(!images.files.length)$('setupImageFiles').textContent='No FULLSYSTEM VHDX images found on the server.';
     const remote=d.remote;
-    $('setupRemoteStatus').textContent=remote.configured?'Tailscale Serve connected to this panel. Sign-in: Passkey.':'Private access is not configured. Ask the server administrator to configure Tailscale Serve and Passkey locally.';
+    $('setupRemoteStatus').textContent=remote.configured?'Private HTTPS is configured. Sign-in: Passkey.':'Private access is not configured. Ask the server administrator to configure private HTTPS and Passkey locally.';
     $('setupPrivateUrl').hidden=!remote.url;
     $('setupPrivateUrl').href=remote.url||'';
+    $('setupPairPhone').hidden=!remote.mobile_pairing_enabled;
     $('setupTimezone').textContent='Times use the server timezone: '+d.backup.timezone+'. Existing retry settings are preserved.';
     if(!d.cloud.error)syncSetupRemoteChoices(d.cloud.remotes);
     if(!setupLoaded||reset){

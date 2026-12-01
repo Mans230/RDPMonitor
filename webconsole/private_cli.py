@@ -6,23 +6,27 @@ from private_panel import validated_url
 def execute(wc, argv):
     command = argv[0]
     if command == 'private-enable':
-        if len(argv) != 2:
-            raise ValueError('Usage: private-enable https://machine.tailnet.ts.net')
+        if len(argv) not in (2, 3) or (len(argv) == 3 and argv[2] not in ('--mobile-pairing', '--no-mobile-pairing')):
+            raise ValueError('Usage: private-enable https://HOST[:PORT] [--mobile-pairing | --no-mobile-pairing]')
         origin = argv[1]
         candidate = dict(wc.STATE, bind='127.0.0.1', auth_mode='passkey',
                          passkey_origin=origin, trusted_proxy_origin=origin)
         if not validated_url(candidate):
-            raise ValueError('An exact HTTPS Tailscale Serve origin is required.')
+            raise ValueError('An exact private HTTPS hostname and optional non-default port are required.')
         from passkey_auth import Passkeys
         candidate['passkey_db'] = str(Path(wc.BASE_DIR) / 'panel-passkeys.sqlite3')
         candidate['passkey_local_test'] = False
         if not wc.harden_private_storage():
             raise PermissionError('Could not protect private credential storage.')
         Passkeys(candidate['passkey_db'], origin)  # Validate dependencies/origin before saving.
+        candidate['mobile_pairing_enabled'] = (
+            argv[2] == '--mobile-pairing' if len(argv) == 3 else True
+        )
         wc.atomic_write(wc.STATE_FILE, candidate)
         if not wc.harden_file(wc.STATE_FILE):
             raise PermissionError('Could not protect panel state.')
-        print('Private access configured. Restart the panel, configure Serve for its loopback port, and enroll a passkey.')
+        print('Private access configured. Restart the panel, configure private HTTPS for its loopback port, and enroll a passkey.')
+        print('Mobile pairing is configured on.' if candidate['mobile_pairing_enabled'] else 'Mobile pairing is configured off.')
         print('The public firewall rule must be disabled after the private route is verified.')
         return 0
     if not wc.passkey_mode():

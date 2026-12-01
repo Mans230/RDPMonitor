@@ -21,12 +21,13 @@ from http.cookies import SimpleCookie
 from action_policy import CONFIRMED_ACTIONS, audit_action, confirmation_arguments, requires_confirmation
 from app_icons import get_icon
 from app_history import AppHistory, MAX_APPS, MAX_SAMPLE_AGE, app_from_query
-from proxy_security import serve_context, ProxyRejected
-from mobile_pairing import Pairings, PairingError, READ_PATHS, MANAGE_PATHS
+from mobile_pairing import Pairings, PairingError, READ_PATHS, MANAGE_PATHS, invitation_handoff
 import mobile_files
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(BASE_DIR))
+from proxy_security import serve_context, ProxyRejected
+from private_panel import https_authority
 from audit_store import append_event, read_events, summarize
 from bandwidth import adapter_rates, NetworkHistory
 # Default to the suite root (parent of this webconsole folder) instead of a
@@ -311,6 +312,63 @@ def rdpm_config(): return load_json(os.path.join(RDPDIR, "config.json"), {}) or 
 def rdpm_blocked(): return load_json(os.path.join(RDPDIR, "blocked.json"), {}) or {}
 def rdpm_traffic(): return load_json(os.path.join(RDPDIR, "traffic.json"), {}) or {}
 def rdpm_history(): return load_json(os.path.join(RDPDIR, "history.json"), []) or []
+
+
+# Alert thresholds live in RDPMonitor's own config.json; this projection only
+# reads them. Nothing here writes config or imports rdp_monitor (import-time
+# side effects prohibited): a missing or malformed required threshold fails
+# closed and the endpoint answers 503.
+_POLICY_KEYS = (
+    ("cpu", "cpu_alert_threshold", 100.0),
+    ("ram", "ram_alert_threshold", 100.0),
+    ("danger", "danger_threshold", 100.0),
+    ("critical", "critical_threshold", 100.0),
+    ("disk", "disk_threshold", 99.0),
+)
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def _policy_number(cfg, config_key, upper):
+    """Required threshold: a finite number within the monitor's sane range."""
+    value = _finite_number(cfg.get(config_key))
+    if value is None or not 0.0 < value <= upper:
+        raise ValueError("policy %s missing or malformed" % config_key)
+    return value
+
+
+def alert_status_projection(snapshot):
+    """Project only phone-readable policy and measurements. Invalid policy raises ValueError."""
+    cfg = rdpm_config()
+    if not isinstance(cfg, dict):
+        raise ValueError("invalid alert policy")
+    policy = {name: _policy_number(cfg, key, upper) for name, key, upper in _POLICY_KEYS}
+    now = time.time()
+    ts = snapshot.get("ts")
+    ts = int(ts) if isinstance(ts, (int, float)) and ts > 0 else 0
+    cpu = _finite_number((snapshot.get("cpu") or {}).get("pct"))
+    ram = _finite_number((snapshot.get("ram") or {}).get("pct"))
+    disks = {}
+    for d in snapshot.get("disks") or []:
+        if not isinstance(d, dict) or not d.get("mount"):
+            continue
+        pct = _finite_number(d.get("pct"))
+        if pct is not None:
+            disks[str(d["mount"])] = pct
+    # The monitor accepts numeric strings for this Unix timestamp.
+    muted_until = float(cfg.get("muted_until", 0) or 0)
+    if _finite_number(muted_until) is None:
+        raise ValueError("invalid mute deadline")
+    return {"version": 1, "now": int(now), "ts": ts,
+            "cpu": cpu, "ram": ram, "disks": disks, "policy": policy,
+            "muted": bool(muted_until > now)}
 
 
 @contextlib.contextmanager
@@ -1811,7 +1869,11 @@ class Handler(BaseHTTPRequestHandler):
                     body, origin, sess['actor'], sess['credential_hash']))
             if path == '/api/mobile/v1/invitations':
                 self._usage_context.update(actor=sess['actor'], action='mobile_invite')
-                return self._json(201, _mobile_pairings.invite(addr, sess['actor'], sess['credential_hash']))
+                invite = _mobile_pairings.invite(addr, sess['actor'], sess['credential_hash'])
+                authority = https_authority(origin)
+                if authority is not None:
+                    invite.update(invitation_handoff(invite, authority))
+                return self._json(201, invite)
             self._usage_context.update(actor=sess['actor'], action='mobile_consent')
             if path == '/api/mobile/v1/consent':
                 if type(body.get('approve')) is not bool:
@@ -2069,11 +2131,12 @@ class Handler(BaseHTTPRequestHandler):
                     passkey_store()
                 except Exception:
                     return self._json(503, {"ok": False, "auth": "passkey"})
-            enabled = self._mobile_enabled()
+            mobile_pairing = self._mobile_enabled()
             payload = {"ok": True, "ts": time.time(),
-                       "auth": "passkey" if passkey_mode() else "token",
-                       "mobile_pairing": enabled, "mobile_code_pairing": enabled}
-            if not enabled:
+                                    "auth": "passkey" if passkey_mode() else "token",
+                                    "mobile_pairing_supported": passkey_mode(),
+                                    "mobile_pairing": mobile_pairing, "mobile_code_pairing": mobile_pairing}
+            if not mobile_pairing:
                 payload["mobile_pairing_hint"] = MOBILE_PAIRING_HINT
             return self._json(200, payload)
         if u.path == "/api/auth/config":
@@ -2090,6 +2153,12 @@ class Handler(BaseHTTPRequestHandler):
         mobile_paths = MANAGE_PATHS if active_session.get('mobile_scope') == 'administration' else READ_PATHS
         if active_session.get('mobile') and u.path not in mobile_paths:
             return self._json(403, {'error': 'This app session has monitoring access only.'})
+        if u.path == "/api/stats" and (parse_qs(u.query).get("view") or [""])[0] == "alert-status":
+            try:
+                status = alert_status_projection(LIVE)
+            except (ValueError, TypeError, OverflowError):
+                return self._json(503, {"error": "Alert status unavailable."})
+            return self._json(200, status)
         if u.path == "/api/stats":
             with _lock:
                 s = dict(LIVE)
@@ -2557,7 +2626,7 @@ def main():
             print("Private access setup failed:", str(exc))
             return 1
     if not passkey_mode():
-        print("Configure private access locally first: private-enable https://machine.tailnet.ts.net")
+        print("Configure private access locally first: private-enable https://HOST[:PORT]")
         return 1
     if passkey_mode() and sys.argv[1:2] and sys.argv[1] in (
             "token", "rotate-token", "operator-add", "remote-enable", "remote-disable",
@@ -2639,7 +2708,7 @@ def main():
     if passkey_mode():
         from private_panel import validated_url
         if BIND not in ("127.0.0.1", "::1", "localhost") or not validated_url(STATE):
-            print("Refusing to start: Passkey mode requires loopback binding and an exact Tailscale Serve origin.")
+            print("Refusing to start: Passkey mode requires loopback binding and an exact private HTTPS origin.")
             return 1
         try:
             passkey_store()

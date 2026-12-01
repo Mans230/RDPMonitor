@@ -12,6 +12,29 @@ explicitly describes account, firewall, execution, backup and power permissions.
 Only an approved owner Passkey can grant it. Mobile sessions cannot approve other
 app sessions. Raw file downloads remain outside the mobile API allow-list.
 
+### What each scope includes
+
+**Monitoring** (`monitoring:read`) is a read-only allow-list — see
+`READ_PATHS` in `webconsole/mobile_pairing.py`: live session and stats reads
+(`/api/session`, `/api/stats`), resource and network history (`/api/history`),
+app history and icons, bandwidth usage (`/api/bandwidth/usage`) and the command
+reference (`/api/docs`, a generated static COMMANDS.md text file). Monitoring
+sessions cannot read recorded audit events, protection state, backups, setup,
+RDP policy, settings, users, services, diagnostics or bandwidth connections,
+and cannot run any action. The app never requests those paths in a monitoring
+session: administration-only sections show a capability card instead, Activity
+shows live process data with a "Recorded events require administration" notice,
+and the More directory labels administration-only entries.
+
+**Administration** adds the management allow-list (`MANAGE_PATHS`) on top of
+`READ_PATHS`: security/protection, RDP policy, users, services, sysinfo,
+netstat, backups, setup (including browse and jobs), suite updates, settings,
+traps, automation, diagnostics, recorded audit events (`/api/audit`), usage
+summaries and bandwidth connections. With an administration session the app can
+also run reviewed server actions. `/api/audit` returns the full recorded event
+log with no monitoring-scoped filtering, so it is deliberately not in
+`READ_PATHS`.
+
 Install the new APK, open server connections, select the saved address and check
 the connection to approve the new permissions. Existing Passkeys still work;
 there is no need to register a replacement key.
@@ -71,3 +94,5 @@ separate UX review will identify navigation/confusion findings against this
 version and distinguish source-traced findings from actual device observations.
 The app retains explicit refresh controls for long-running job/progress views;
 it does not run administrative jobs merely by opening a section.
+
+Private-origin boundary: custom DNS names and HTTPS ports are supported, but DNS syntax does not prove a server is private. The server still enforces its loopback/private-proxy client checks. TLS validation, exact configured origin matching and PKCE remain required. Local `private-enable` enables mobile pairing by default, including reconfiguration; pass `--no-mobile-pairing` to keep it disabled.

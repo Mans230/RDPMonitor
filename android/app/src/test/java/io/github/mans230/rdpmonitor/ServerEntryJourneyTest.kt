@@ -34,29 +34,29 @@ class ServerEntryJourneyTest {
         ui.onNodeWithTag("add-server-heading").assertIsDisplayed()
         val range = form.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
         assertEquals(0f, range.value(), 0f)
-        ui.onNodeWithText("Connect server").assertIsDisplayed()
+        ui.onNodeWithText("Get pairing code").assertIsDisplayed()
     }
     @Test fun validatesBeforeCallingTheRealConnectionBoundary() {
         val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]
         var submitted: Pair<String, String>? = null
         ui.setContent { RdpTheme { ConnectScreen(AppState(), model, {}, connect = { name, url -> submitted = name to url }) } }
-        ui.onNodeWithText("Connect server").performClick()
-        ui.onNodeWithText("Use your server's private HTTPS .ts.net address.").assertExists()
+        ui.onNodeWithText("Get pairing code").performClick()
+        ui.onNodeWithText("Use your server's private HTTPS address.").assertExists()
         ui.onNodeWithContentDescription("Server name").performTextInput(" Work ")
         ui.onNodeWithContentDescription("Server address").performTextInput("http://work.tailnet.ts.net")
-        ui.onNodeWithText("Connect server").performClick()
+        ui.onNodeWithText("Get pairing code").performClick()
         ui.runOnIdle { assertNull(submitted) }
         ui.onNodeWithContentDescription("Server address").performTextReplacement("https://work.tailnet.ts.net")
-        ui.onNodeWithText("Connect server").performClick()
+        ui.onNodeWithText("Get pairing code").performClick()
         ui.runOnIdle { assertEquals("Work" to "https://work.tailnet.ts.net", submitted); assertFalse(model.state.value.connected) }
     }
     @Test fun serverAddressAloneCanStartPairing() {
         val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]
         var submitted: Pair<String, String>? = null
         ui.setContent { RdpTheme { ConnectScreen(AppState(), model, {}, connect = { name, url -> submitted = name to url }) } }
-        ui.onNodeWithContentDescription("Server address").performTextInput("https://work.tailnet.ts.net")
-        ui.onNodeWithText("Connect server").performClick()
-        ui.runOnIdle { assertEquals("work" to "https://work.tailnet.ts.net", submitted) }
+        ui.onNodeWithContentDescription("Server address").performTextInput("https://work.example.test:9443")
+        ui.onNodeWithText("Get pairing code").performClick()
+        ui.runOnIdle { assertEquals("work" to "https://work.example.test:9443", submitted) }
     }
     @Test fun approvalCodeAndScopeRemainVisibleBeforeBrowserLaunch() {
         val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]

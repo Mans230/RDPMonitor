@@ -49,14 +49,21 @@ class PrivateRolloutTests(unittest.TestCase):
                 STATE_FILE=str(Path(folder) / 'state.json'), harden_private_storage=lambda: True,
                 harden_file=lambda p: True, atomic_write=lambda p, s: saved.append(s))
             with mock.patch('builtins.print'):
-                with self.assertRaises(ValueError): execute(wc, ['private-enable', 'https://evil.test'])
+                with self.assertRaises(ValueError): execute(wc, ['private-enable', 'http://panel.example.test'])
                 self.assertFalse(saved)
-                self.assertEqual(execute(wc, ['private-enable', 'https://server.tail.ts.net']), 0)
+                command = ['private-enable', 'https://panel.example.test:8443']
+                self.assertEqual(execute(wc, command), 0)
+                wc.STATE = saved[-1]
+                self.assertEqual(execute(wc, command + ['--no-mobile-pairing']), 0)
+                wc.STATE = saved[-1]
+                self.assertEqual(execute(wc, command), 0)
+                self.assertEqual(execute(wc, command + ['--mobile-pairing']), 0)
             self.assertEqual(saved[0]['bind'], '127.0.0.1')
             self.assertEqual(saved[0]['auth_mode'], 'passkey')
             self.assertEqual(saved[0]['port'], 8399)
             self.assertFalse(saved[0]['exec_enabled'])
             self.assertNotIn('token', saved[0])
+            self.assertEqual([row['mobile_pairing_enabled'] for row in saved], [True, False, True, True])
 
     def test_private_updater_health_never_uses_a_login_token(self):
         import rdp_monitor

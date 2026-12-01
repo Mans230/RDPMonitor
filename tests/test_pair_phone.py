@@ -54,15 +54,15 @@ class PairPhoneBridgeTests(unittest.TestCase):
             self.assertEqual(pair_phone.main([]), 0)
             opener.assert_called_once_with(self.origin + "/mobile/pair-phone")
 
-    def test_disabled_pairing_names_the_exact_setting_and_makes_no_request(self):
+    def test_disabled_pairing_names_the_enable_command_and_makes_no_request(self):
         self.write(mobile_pairing_enabled=False)
         with mock.patch.object(pair_phone.urllib.request, "build_opener") as build:
             url, message = pair_phone.bridge_status(self.state)
             build.assert_not_called()
         self.assertIsNone(url)
-        self.assertIn("Enable mobile pairing", message)
-        self.assertIn("mobile_pairing_enabled", message)
-        self.assertIn("webconsole_state.json", message)
+        self.assertIn("Enable mobile pairing on the server", message)
+        self.assertIn(f"private-enable {self.origin} --mobile-pairing", message)
+        self.assertNotIn("webconsole_state.json", message)
 
     def test_missing_or_unhealthy_health_payloads_never_report_ready(self):
         for payload in ({"ok": False, "auth": "passkey", "mobile_pairing": True},

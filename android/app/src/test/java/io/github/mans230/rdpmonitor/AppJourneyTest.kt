@@ -58,6 +58,18 @@ class AppJourneyTest {
         output.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun phoneAlertsInPreviewCannotStartMonitoring() {
+        preview(); dock("More"); workspace("Alerts")
+        ui.onNodeWithText("Alerts").performClick()
+        ui.onNodeWithTag("page-title-Alerts").assertIsDisplayed()
+        ui.onNodeWithText("Enable background alerts").assertIsNotEnabled()
+        ui.onNodeWithText("Send test notification").assertIsNotEnabled()
+        screenshot("390-phone-alerts")
+        workspace("Server Telegram alert settings")
+        ui.onNodeWithText("Server Telegram alert settings").performClick()
+        ui.onNodeWithTag("page-title-Settings & alerts").assertIsDisplayed()
+    }
+
     @Test fun bottomNavigationRemainsReachableDuringFlingAndRapidSwitches() {
         preview()
         dock("More")
@@ -99,29 +111,33 @@ class AppJourneyTest {
         ui.onNodeWithText("Continue with Google").assertDoesNotExist()
         ui.onNodeWithText("Explore offline demo").assertDoesNotExist()
         screenshot("390-welcome")
-        ui.onNodeWithText("Get started").performClick()
+        ui.onNodeWithText("Use a Google workspace").performClick()
         ui.onNodeWithText("Continue with Google").assertIsDisplayed()
-        ui.onNodeWithText("Use a private workspace without Google").assertDoesNotExist()
         screenshot("390-google-signin")
         ui.onNodeWithContentDescription("Go back").performClick()
         ui.onNodeWithText("Get started").assertIsDisplayed()
         ui.runOnIdle { check(!model.state.value.connected); check(model.state.value.review == null) }
     }
-    @Test fun connectorsAreIsolatedBetweenGoogleAccountsAndLegacyPrivateWorkspace() {
+    @Test fun localOwnerSurvivesWorkspaceChangesWithoutSharingSavedServers() {
         val preferences = ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
         val store = DeviceStore(ui.activity)
         ui.runOnIdle {
             preferences.edit().clear().commit()
             store.save(ServerProfile(id = "legacy", name = "Private connector", origin = "https://private.tail.ts.net"))
+            check(store.useLocalOwner())
+            val local = checkNotNull(store.accountOwner())
+            java.util.UUID.fromString(local.removePrefix("local:"))
+            check(DeviceStore(ui.activity).accountOwner() == local)
+            check(store.profiles().single().id == "legacy")
             preferences.edit().putString("connector_owner", "google-subject-one").commit()
             check(store.profiles().isEmpty())
             store.save(ServerProfile(id = "first", name = "Account one", origin = "https://one.tail.ts.net"))
             preferences.edit().putString("connector_owner", "google-subject-two").commit()
             check(store.profiles().isEmpty())
+            check(store.useLocalOwner())
+            check(store.accountOwner() == local && store.profiles().single().id == "legacy")
             preferences.edit().putString("connector_owner", "google-subject-one").commit()
             check(store.profiles().single().id == "first")
-            preferences.edit().clear().commit()
-            check(store.profiles().single().id == "legacy")
         }
     }
 

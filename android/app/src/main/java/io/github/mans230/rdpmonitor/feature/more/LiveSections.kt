@@ -44,7 +44,7 @@ fun activityDocumentPaths(administration: Boolean) = if (administration) listOf(
     val paths = activityDocumentPaths(state.administration)
     val eventsHeader: @Composable () -> Unit = {
         LaunchedEffect(state.selected?.id, paths) { if (paths.isNotEmpty()) model.loadDocuments(paths) }
-        if (paths.isEmpty()) Text("Recorded events require administration approval.", color = Muted)
+        if (paths.isEmpty() && !state.demo) Text("Recorded events require administration approval. Approve administration for this server to open them; live monitoring continues below.", color = Muted)
         else if (state.documentLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Signal)
         state.documentErrors["/api/audit"]?.let { Notice(it, true) }
     }

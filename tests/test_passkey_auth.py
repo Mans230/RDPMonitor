@@ -164,16 +164,28 @@ class ProxyTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ProxyRejected):
                 serve_context(**(args | change))
 
+    def test_custom_https_authority_requires_its_exact_nondefault_port(self):
+        origin = 'https://panel.example.test:8443'
+        args = dict(bind='127.0.0.1', configured_origin=origin, peer='127.0.0.1',
+                    host='panel.example.test:8443', forwarded_proto='https',
+                    forwarded_for='100.64.1.2', origin=origin, method='POST')
+        self.assertEqual(serve_context(**args).origin, origin)
+        for override in ({'host': 'panel.example.test'}, {'host': 'panel.example.test:8444'},
+                         {'origin': 'https://panel.example.test:8444'}):
+            with self.subTest(override=override), self.assertRaises(ProxyRejected):
+                serve_context(**(args | override))
+
 
 class PasskeyHTTPTests(unittest.TestCase):
     def setUp(self):
         os.environ['RDPWC_NO_INIT'] = '1'
         import RDPWebConsole as wc
         self.wc = wc
-        self.saved = {name: getattr(wc, name) for name in ('STATE', 'BIND', 'AUDIT_FILE', 'USAGE_FILE')}
+        self.saved = {name: getattr(wc, name) for name in ('STATE', 'STATE_FILE', 'BIND', 'AUDIT_FILE', 'USAGE_FILE')}
         self.old_token = os.environ.get('RDPWC_TOKEN')
         os.environ['RDPWC_TOKEN'] = 'test-internal-secret'
         self.temp = tempfile.TemporaryDirectory()
+        wc.STATE_FILE = str(Path(self.temp.name) / 'state.json')
         wc.BIND = '127.0.0.1'
         wc._sessions.clear(); wc._login_attempts.clear()
         wc.AUDIT_FILE = str(Path(self.temp.name) / 'audit.jsonl')

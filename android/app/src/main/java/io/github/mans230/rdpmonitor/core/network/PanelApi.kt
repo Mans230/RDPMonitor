@@ -26,7 +26,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class ServerHealth(val pairingAvailable: Boolean)
+data class ServerHealth(val pairingAvailable: Boolean, val pairingDisabled: Boolean = false) {
+    internal val pairingMessage: String get() = if (pairingDisabled) "Enable mobile pairing on the server"
+        else "Update the server suite to enable app pairing."
+}
 data class PairingLaunch(val pending: PendingPairing, val url: String)
 internal class ShortCodePairing(
     val pending: PendingPairing,
@@ -104,8 +107,8 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
             when (e) {
                 is kotlinx.coroutines.CancellationException -> throw e
                 is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException ->
-                    DataResult.Failed("Cannot reach this server. Connect Tailscale on this device and check the private address.")
-                is javax.net.ssl.SSLException -> DataResult.Failed("Private HTTPS failed. Run bridge-check on Windows to verify the Tailscale Serve route and certificate.")
+                    DataResult.Failed("Cannot reach this server. Check your private network and the server address.")
+                is javax.net.ssl.SSLException -> DataResult.Failed("Private HTTPS failed. Run bridge-check on Windows to verify the HTTPS route and certificate.")
                 else -> DataResult.Failed("The server request could not be completed. Check the connection and retry.")
             }
         }
@@ -115,7 +118,13 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         val json = runCatching { Json.parseToJsonElement(reply.body).jsonObject }.getOrNull()
         if (reply.status != 200 || json?.get("ok")?.jsonPrimitive?.booleanOrNull != true || json["auth"]?.jsonPrimitive?.content != "passkey")
             DataResult.Failed("This address did not return a healthy Passkey-enabled RDPMonitor panel.")
-        else DataResult.Ready(ServerHealth(json["mobile_pairing"]?.jsonPrimitive?.booleanOrNull == true))
+        else {
+            fun flag(name: String) = (json[name] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+            val available = flag("mobile_pairing") == true
+            val disabled = flag("mobile_pairing") == false &&
+                (flag("mobile_pairing_supported") == true || flag("mobile_code_pairing") == false)
+            DataResult.Ready(ServerHealth(available, disabled))
+        }
     }
     /** Opt-in server bridge. Older servers return PairingUnavailable, never fake success. */
     suspend fun beginPairing(profile: ServerProfile, scope: String): DataResult<PairingLaunch> = safe {

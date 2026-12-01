@@ -9,8 +9,10 @@ import io.github.mans230.rdpmonitor.core.network.PanelApi
 import io.github.mans230.rdpmonitor.core.network.ShortCodePairing
 import io.github.mans230.rdpmonitor.core.security.*
 import io.github.mans230.rdpmonitor.core.storage.DeviceStore
+import io.github.mans230.rdpmonitor.core.storage.SnapshotStore
 import io.github.mans230.rdpmonitor.data.DemoData
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -29,7 +31,8 @@ data class AppState(val profiles: List<ServerProfile> = emptyList(), val selecte
     val operationTitle: String = "Operation", val operationServer: String = "", val operationVisible: Boolean = false,
     val diagnostics: Set<String> = emptySet(), val editingTool: Tool? = null, val formValues: Map<String, String> = emptyMap(),
     val diagnosticOp: String = "diagnose", val diagnosticArgument: String = "", val readingsStale: Boolean = false,
-    val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null, val connectPending: Boolean = false)
+    val snapshotFromCache: Boolean = false, val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null,
+    val connectPending: Boolean = false)
 
 /** A disconnected transport must retain no observations or selections from its former server. */
 internal fun AppState.disconnected(message: String? = null) = AppState(profiles = profiles, message = message)
@@ -46,27 +49,50 @@ internal fun shiftHistory(points: List<ResourcePoint>, from: Long, to: Long): Li
     }
 }
 
+/** Healthy foreground polling only: live pages read the server's two-second sampler, other pages idle at five. */
+internal const val LIVE_POLL_MILLIS = 2_000L
+internal const val IDLE_POLL_MILLIS = 5_000L
+internal const val POLL_BACKOFF_CAP_MILLIS = 60_000L
+internal const val HISTORY_CACHE_MILLIS = 60_000L
+internal val LIVE_POLL_PAGES = setOf(Destination.Overview, Destination.Activity, Destination.Bandwidth)
+
+/** 5s → 10s → 20s → 40s → 60s, then 60s. The polling loop resets the attempt counter after a success. */
+internal fun retryDelayMillis(attempt: Int): Long =
+    minOf(POLL_BACKOFF_CAP_MILLIS, 5_000L shl attempt.coerceIn(0, 4))
+
+internal fun pollDelayMillis(livePage: Boolean): Long = if (livePage) LIVE_POLL_MILLIS else IDLE_POLL_MILLIS
+
+/** /api/history is cached for at least a minute, and one in-flight request is never duplicated. */
+internal fun historyRefreshDue(profileId: String, trackedProfileId: String?, lastFetchedAt: Long, now: Long,
+    inFlight: Boolean): Boolean =
+    !inFlight && (trackedProfileId != profileId || now - lastFetchedAt >= HISTORY_CACHE_MILLIS)
+
 internal class InvitationPrompt(
     val invitation: PhoneInvitation,
     val working: Boolean = false,
     val error: String? = null,
 )
 
-class RdpViewModel internal constructor(application: Application, private val api: PanelApi): AndroidViewModel(application) {
-    constructor(application: Application) : this(application, PanelApi())
+class RdpViewModel internal constructor(application: Application, private val api: PanelApi,
+    private val snapshots: SnapshotStore = SnapshotStore(application)): AndroidViewModel(application) {
+    constructor(application: Application) : this(application, PanelApi(), SnapshotStore(application))
 
     private class ShortCodeAttempt(val pairing: ShortCodePairing, val owner: String, val deadline: Long)
 
-    private enum class RefreshOutcome { Success, Failed, Stop }
     private val store = DeviceStore(application)
     private val _state = MutableStateFlow(AppState(profiles = store.profiles()))
     val state = _state.asStateFlow()
     private val _invitationPrompt = MutableStateFlow<InvitationPrompt?>(null)
     internal val invitationPrompt = _invitationPrompt.asStateFlow()
 
-    private var refreshJob: Job? = null
+    private var pollJob: Job? = null
+    private var manualRefreshJob: Job? = null
     private var resourceHistoryJob: Job? = null
-    private var historyRequest: Pair<String, Long>? = null
+    private var historyProfileId: String? = null
+    private var historyFetchedAt = 0L
+    private var persistedProfileId: String? = null
+    private var persistedAt = 0L
+    private val refreshSignal = Channel<Unit>(Channel.CONFLATED)
     private var documentJob: Job? = null
     private var documentGeneration = 0
     private val diagnosticJobs = mutableMapOf<String, Job>()
@@ -104,7 +130,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         if (prompt.working || prompt.error != null || _state.value.busy || _state.value.actionBusy) return
         val invite = prompt.invitation
         val profile = store.profiles().firstOrNull { it.origin == invite.origin }
-            ?: ServerProfile(name = invite.origin.removePrefix("https://").substringBefore('.').take(60),
+            ?: ServerProfile(name = java.net.URI(invite.origin).host.substringBefore('.').take(60),
                 origin = invite.origin)
         val prior = store.session(profile.id)
         if (prior?.scope == "administration" && prior.expiresAt > System.currentTimeMillis()) {
@@ -115,7 +141,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         clearShortCodePairing()
         _invitationPrompt.value = InvitationPrompt(invite, working = true)
         _state.update { it.copy(busy = true) }
-        refreshJob?.cancel()
+        cancelPolling()
         viewModelScope.launch {
             try {
                 when (val result = api.claimInvitation(profile, invite)) {
@@ -144,7 +170,8 @@ class RdpViewModel internal constructor(application: Application, private val ap
                     else -> {
                         val message = when (result) {
                             is DataResult.Failed -> result.message
-                            else -> "This server does not support invitation pairing. Use the private address and passkey flow."
+                            else -> (api.health(profile) as? DataResult.Ready)?.value?.takeIf { it.pairingDisabled }?.pairingMessage
+                                ?: "This server does not support invitation pairing. Enter its private address to pair."
                         }
                         _invitationPrompt.value = InvitationPrompt(invite, error = message)
                     }
@@ -162,7 +189,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
 
     fun preview() {
         if (_state.value.actionBusy) return
-        cancelPairing(); refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; cancelResourceHistory()
+        cancelPairing(); cancelPolling(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles(), demo = true, snapshot = DemoData.snapshot())
     }
@@ -170,7 +197,9 @@ class RdpViewModel internal constructor(application: Application, private val ap
         clearShortCodePairing()
         appIcons.clear()
         iconUnavailable.clear()
-        refreshJob?.cancel(); cancelResourceHistory(); documentJob?.cancel(); documentGeneration++
+        persistedProfileId = null; persistedAt = 0
+        historyProfileId = null; historyFetchedAt = 0
+        cancelPolling(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles())
     }
@@ -179,11 +208,12 @@ class RdpViewModel internal constructor(application: Application, private val ap
         cancelPairing()
         val sessions = store.profiles().mapNotNull { profile -> store.session(profile.id)?.let { profile to it } }
         store.clearSessions()
+        snapshots.clearAll()
         appIdentityChanged()
         viewModelScope.launch { sessions.forEach { (profile, session) -> api.logout(profile, session) } }
         return true
     }
-    fun connectScreen() { refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, connectPending = false, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
+    fun connectScreen() { cancelPolling(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, connectPending = false, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
     fun closeConnections() { clearShortCodePairing(); _state.update { it.copy(connectionScreen = false) }; foreground(foreground) }
     fun destination(value: Destination) { _state.update { it.copy(destination = value, editingTool = null, formValues = emptyMap()) } }
     fun chooseScope(scope: String) { if (scope !in setOf("monitoring:read", "administration")) return; cancelPairing(); _state.update { it.copy(requestedScope = scope) } }
@@ -221,6 +251,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         if (store.pending()?.profileId == profile.id) cancelPairing()
         val session = store.session(profile.id)
         store.remove(profile.id)
+        snapshots.clear(profile.id)
         if (_state.value.selected?.id == profile.id) appIdentityChanged()
         else _state.update { it.copy(profiles = store.profiles()) }
         if (session != null && session.expiresAt > System.currentTimeMillis()) viewModelScope.launch { api.logout(profile, session) }
@@ -236,7 +267,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
 
     fun connectSaved(profile: ServerProfile) {
         if (_state.value.busy || _state.value.actionBusy) return
-        if (store.accountOwner() == null) { _state.update { it.copy(message = "Sign in to your Google account first.") }; return }
+        if (store.accountOwner() == null) { _state.update { it.copy(message = "Choose a workspace first.") }; return }
         val owned = store.profiles().firstOrNull { it.id == profile.id && it.origin == profile.origin } ?: return
         val session = store.session(owned.id)
         _state.update { it.copy(requestedScope = savedConnectionScope(owned, session, System.currentTimeMillis())) }
@@ -252,24 +283,26 @@ class RdpViewModel internal constructor(application: Application, private val ap
     private fun connect(name: String, input: String, forcePair: Boolean, browserOnly: Boolean) {
         if (_state.value.busy || _state.value.actionBusy) return
         val owner = store.accountOwner()
-        if (owner == null) { _state.update { it.copy(message = "Sign in to your Google account first.") }; return }
+        if (owner == null) { _state.update { it.copy(message = "Choose a workspace first.") }; return }
         val scope = _state.value.requestedScope
         val origin = runCatching { PrivateOrigin.parse(input) }.getOrElse {
-            _state.update { state -> state.copy(message = it.message ?: "Check the private server address.") }; return
+            _state.update { state -> state.copy(message = "Enter a valid private HTTPS server address.") }; return
         }
         if (name.trim().length !in 1..60) { _state.update { it.copy(message = "Enter a server name (1–60 characters).") }; return }
-        refreshJob?.cancel(); cancelResourceHistory()
         val profile = store.profiles().firstOrNull { it.origin == origin }?.copy(name = name.trim())
             ?: ServerProfile(name = name.trim(), origin = origin)
         store.save(profile)
         cancelPairing()
-        refreshJob?.cancel()
+        cancelPolling()
         documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         viewModelScope.launch {
             _state.update { it.copy(profiles = store.profiles(), selected = profile, snapshot = null, demo = false, connected = false, busy = true, message = null,
                 documents = emptyMap(), documentErrors = emptyMap(), actionResult = null, review = null, diagnostics = emptySet(), documentLoading = false,
-                operationVisible = false, editingTool = null, formValues = emptyMap()) }
+                operationVisible = false, editingTool = null, formValues = emptyMap(), snapshotFromCache = false, readingsStale = false) }
+            // A still-valid saved session must show its last reading immediately, never as live data.
+            if (store.session(profile.id)?.let { it.profileId == profile.id && it.origin == profile.origin &&
+                    it.expiresAt > System.currentTimeMillis() } == true) hydrateCache(profile)
             try {
                 when (val health = api.health(profile)) {
                     is DataResult.Ready -> {
@@ -279,7 +312,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                             (scope == "monitoring:read" && hasActiveAdministration(profile))) {
                             refresh(profile)
                         } else if (!health.value.pairingAvailable) {
-                            _state.update { it.copy(message = "Update the server suite to enable app pairing.") }
+                            _state.update { it.copy(message = health.value.pairingMessage) }
                         } else if (browserOnly || scope == "administration") {
                             beginBrowserPairing(profile, scope)
                         } else {
@@ -299,7 +332,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                     is DataResult.Failed -> _state.update { it.copy(message = health.message) }
                     else -> _state.update { it.copy(message = "Sign-in is required.") }
                 }
-            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }; foreground(foreground) }
+            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected && it.snapshot == null, connectPending = !it.connected && it.snapshot == null) }; foreground(foreground) }
         }
     }
 
@@ -396,7 +429,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
 
     fun hasPendingPairing() = store.accountOwner() != null && store.pending() != null
     fun callback(uri: String) {
-        if (store.accountOwner() == null) { _state.update { it.copy(message = "Sign in to your Google account before approving a server.") }; return }
+        if (store.accountOwner() == null) { _state.update { it.copy(message = "Choose a workspace before approving a server.") }; return }
         val pending = store.pending()
         if (pending == null && shortCodeAttempt != null) return
         val parsed = runCatching { BrowserPairing.callback(uri, pending, System.currentTimeMillis()) }.getOrElse {
@@ -406,7 +439,6 @@ class RdpViewModel internal constructor(application: Application, private val ap
         store.pendingUrl(null)
         val profile = store.profiles().firstOrNull { it.id == parsed.pending.profileId && it.origin == parsed.pending.origin }
             ?: run { _state.update { it.copy(message = "The server profile changed. Start sign-in again.") }; return }
-        refreshJob?.cancel(); cancelResourceHistory()
         viewModelScope.launch {
             _state.update { it.copy(busy = true, selected = profile, demo = false, snapshot = null, connected = false, pairingCode = null, pairingUrl = null) }
             try {
@@ -422,8 +454,11 @@ class RdpViewModel internal constructor(application: Application, private val ap
             } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }; foreground(foreground) }
         }
     }
-    private suspend fun refresh(profile: ServerProfile): RefreshOutcome {
-        val session = store.session(profile.id) ?: return RefreshOutcome.Stop
+    private enum class RefreshOutcome { Live, AuthRequired, Unavailable, Cancelled }
+
+    /** One snapshot request. Callers never run two of these concurrently: the polling loop owns the pacing. */
+    private suspend fun refreshOnce(profile: ServerProfile): RefreshOutcome {
+        val session = store.session(profile.id) ?: return RefreshOutcome.Cancelled
         fun stillCurrent() = !_state.value.demo && _state.value.selected?.id == profile.id &&
             store.session(profile.id)?.cookie == session.cookie
         if (session.expiresAt <= System.currentTimeMillis()) {
@@ -431,45 +466,72 @@ class RdpViewModel internal constructor(application: Application, private val ap
                 store.clearSession(profile.id)
                 _state.update { it.sessionEnded() }
             }
-            return RefreshOutcome.Stop
+            return RefreshOutcome.AuthRequired
         }
-        return when (val result = api.snapshot(profile, session)) {
+        val result = api.snapshot(profile, session)
+        if (!stillCurrent()) return RefreshOutcome.Cancelled
+        return when (result) {
             is DataResult.Ready -> {
-                if (!stillCurrent()) return RefreshOutcome.Stop
                 val active = session.copy(expiresAt = System.currentTimeMillis() + session.idleSeconds * 1000L)
                 store.session(active)
                 val sample = result.value
                 val previous = _state.value.snapshot
                 val history = previous?.let { shiftHistory(it.history, it.capturedAt, sample.capturedAt) }.orEmpty()
+                val shown = sample.copy(history = history)
                 _state.update {
-                    // A recovered connection closes the form it fell back to; a chooser the user opened stays open.
-                    it.copy(snapshot = sample.copy(history = history), demo = false, connected = true,
-                        readingsStale = false, message = null, administration = session.scope == "administration",
+                    if (it.demo || it.selected?.id != profile.id) it
+                    else it.copy(snapshot = shown, demo = false, connected = true, readingsStale = sample.stale,
+                        snapshotFromCache = false, message = null, administration = session.scope == "administration",
                         connectionScreen = if (it.connectPending) false else it.connectionScreen, connectPending = false)
                 }
-                loadResourceHistory(profile, active, sample, first = previous == null)
-                RefreshOutcome.Success
+                persistSnapshot(profile, shown)
+                loadResourceHistory(profile, active, sample)
+                RefreshOutcome.Live
             }
             DataResult.SignInRequired -> {
-                if (stillCurrent()) { store.clearSession(profile.id); _state.update { it.sessionEnded() } }
-                RefreshOutcome.Stop
+                store.clearSession(profile.id)
+                _state.update { it.sessionEnded() }
+                RefreshOutcome.AuthRequired
             }
             is DataResult.Failed -> {
-                if (stillCurrent()) _state.update { it.copy(message = result.message, readingsStale = true) }
-                RefreshOutcome.Failed
+                _state.update { it.copy(message = result.message, readingsStale = true) }
+                RefreshOutcome.Unavailable
             }
-            else -> RefreshOutcome.Stop
+            else -> RefreshOutcome.Unavailable
         }
     }
-    private fun loadResourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot, first: Boolean) {
+
+    /** Kept for the pairing flows, which refresh once and then let [foreground] own the loop. */
+    private suspend fun refresh(profile: ServerProfile) { refreshOnce(profile) }
+
+    /** Shows the encrypted last reading for this exact profile, always marked stale. */
+    private fun hydrateCache(profile: ServerProfile) {
         if (_state.value.demo) return
-        val now = System.nanoTime() / 1_000_000L
-        val key = "${profile.id}:${session.cookie}"
-        val previous = historyRequest
-        if (!first && previous != null && previous.first == key &&
-            (resourceHistoryJob?.isActive == true || now - previous.second < 60_000)) return
-        resourceHistoryJob?.cancel()
-        historyRequest = key to now
+        val cached = snapshots.load(profile) ?: return
+        _state.update { state ->
+            if (state.demo || state.selected?.id != profile.id || state.snapshot != null) state
+            else state.copy(snapshot = cached, readingsStale = true, snapshotFromCache = true, connectionScreen = false)
+        }
+    }
+
+    /**
+     * Persist the last live reading at most every 30 seconds; backgrounding forces the newest one.
+     * A cached or demo reading never overwrites the cache it came from.
+     */
+    private fun persistSnapshot(profile: ServerProfile, snapshot: Snapshot, force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && persistedProfileId == profile.id && now - persistedAt < 30_000L) return
+        snapshots.save(profile, snapshot)
+        persistedProfileId = profile.id
+        persistedAt = now
+    }
+
+    private fun loadResourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot) {
+        val now = SystemClock.elapsedRealtime()
+        if (!historyRefreshDue(profile.id, historyProfileId, historyFetchedAt, now,
+                resourceHistoryJob?.isActive == true)) return
+        historyProfileId = profile.id
+        historyFetchedAt = now
         resourceHistoryJob = viewModelScope.launch {
             val result = api.resourceHistory(profile, session, sample)
             if (result is DataResult.Ready && store.session(profile.id)?.cookie == session.cookie) {
@@ -480,9 +542,6 @@ class RdpViewModel internal constructor(application: Application, private val ap
                 }
             }
         }
-    }
-    private fun cancelResourceHistory() {
-        resourceHistoryJob?.cancel(); resourceHistoryJob = null; historyRequest = null
     }
 
     internal fun filesConnection(): PanelApi.FilesConnection? {
@@ -527,7 +586,16 @@ class RdpViewModel internal constructor(application: Application, private val ap
         }
     }
 
-    fun refresh() { if (_state.value.demo) return; _state.value.selected?.let { viewModelScope.launch { refresh(it) } } }
+    fun refresh() {
+        if (_state.value.demo) return
+        val profile = _state.value.selected ?: return
+        if (pollJob?.isActive == true) { refreshSignal.trySend(Unit); return }
+        if (manualRefreshJob?.isActive == true) return
+        manualRefreshJob = viewModelScope.launch {
+            refreshOnce(profile)
+            if (foreground && _state.value.connected && !_state.value.demo) startPolling()
+        }
+    }
     fun loadDocuments(paths: List<String>) {
         if (_state.value.demo) return
         if (paths.size == 1 && paths[0].startsWith("/api/diag?")) { loadDiagnostic(paths[0]); return }
@@ -618,7 +686,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val profile = _state.value.selected ?: return
         if (_state.value.busy || _state.value.actionBusy) return
         clearShortCodePairing()
-        refreshJob?.cancel(); cancelResourceHistory(); documentJob?.cancel(); documentGeneration++
+        cancelPolling(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
@@ -632,36 +700,76 @@ class RdpViewModel internal constructor(application: Application, private val ap
                 }
             } finally {
                 store.clearSession(profile.id); store.pending(null); store.pendingUrl(null)
+                snapshots.clear(profile.id)
+                persistedProfileId = null; persistedAt = 0
+                historyProfileId = null; historyFetchedAt = 0
                 _state.update { it.disconnected(message).copy(profiles = store.profiles()) }
             }
         }
     }
     fun foreground(active: Boolean) {
-        foreground = active; refreshJob?.cancel()
-        if (!active) cancelResourceHistory()
-        if (!active || _state.value.demo) return
+        foreground = active
+        if (!active) {
+            cancelPolling()
+            resourceHistoryJob?.cancel()
+            resourceHistoryJob = null
+            val state = _state.value
+            val snapshot = state.snapshot
+            if (!state.demo && snapshot != null && !state.snapshotFromCache) state.selected?.let {
+                persistSnapshot(it, snapshot, force = true)
+            }
+            return
+        }
+        startPolling()
+    }
+
+    /**
+     * The only polling loop. A failed page backs off 5→10→20→40→60 seconds; a live page returns to
+     * its 2 s cadence (5 s elsewhere). Stopping the loop on background, disconnect or a session end
+     * leaves no refresher running, and [refresh] never launches a second concurrent snapshot request.
+     */
+    private fun startPolling() {
+        if (pollJob?.isActive == true || !foreground || _state.value.demo) return
         val profile = _state.value.selected ?: return
-        if (store.session(profile.id) == null) return
-        refreshJob = viewModelScope.launch {
-            var backoff = 5_000L
+        if (!hasLiveSession(profile)) return
+        val job = viewModelScope.launch {
+            var failures = 0
             while (isActive && foreground && !_state.value.demo) {
                 val current = _state.value.selected ?: break
-                if (store.session(current.id) == null) break
-                val outcome = refresh(current)
-                if (outcome == RefreshOutcome.Stop) break
-                if (outcome == RefreshOutcome.Failed) {
-                    delay(backoff)
-                    backoff = when (backoff) {
-                        5_000L -> 10_000L
-                        10_000L -> 20_000L
-                        else -> 30_000L
+                if (current.id != profile.id || current.origin != profile.origin) break
+                if (!hasLiveSession(current)) break
+                when (refreshOnce(current)) {
+                    RefreshOutcome.Live -> {
+                        failures = 0
+                        val livePage = _state.value.destination in LIVE_POLL_PAGES
+                        signalOrWait(pollDelayMillis(livePage))
                     }
-                } else {
-                    backoff = 5_000L
-                    val livePage = _state.value.destination in setOf(Destination.Overview, Destination.Activity, Destination.Bandwidth)
-                    delay(if (livePage) 2_000 else backoff)
+                    RefreshOutcome.Unavailable -> {
+                        signalOrWait(retryDelayMillis(failures))
+                        failures++
+                    }
+                    else -> break
                 }
             }
         }
+        pollJob = job
+        job.invokeOnCompletion { if (pollJob === job) pollJob = null }
+    }
+
+    private suspend fun signalOrWait(millis: Long) {
+        while (refreshSignal.tryReceive().isSuccess) { }
+        withTimeoutOrNull(millis) { refreshSignal.receive() }
+    }
+
+    private fun cancelPolling() {
+        pollJob?.cancel()
+        pollJob = null
+        while (refreshSignal.tryReceive().isSuccess) { }
+    }
+
+    private fun hasLiveSession(profile: ServerProfile): Boolean {
+        val session = store.session(profile.id) ?: return false
+        return session.profileId == profile.id && session.origin == profile.origin &&
+            session.expiresAt > System.currentTimeMillis()
     }
 }

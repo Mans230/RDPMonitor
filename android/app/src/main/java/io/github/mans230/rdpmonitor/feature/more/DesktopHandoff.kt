@@ -15,7 +15,7 @@ import io.github.mans230.rdpmonitor.ui.theme.Muted
 
 internal fun privateDesktopAddress(origin: String?, port: Int?): String? {
     if (origin == null || port == null || port !in 1..65535) return null
-    val host = runCatching { PrivateOrigin.parse(origin) }.getOrNull()?.removePrefix("https://") ?: return null
+    val host = runCatching { java.net.URI(PrivateOrigin.parse(origin)).host }.getOrNull() ?: return null
     return "$host:$port"
 }
 

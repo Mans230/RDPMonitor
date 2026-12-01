@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <application android:allowBackup="false" android:label="RDPMonitor" android:icon="@drawable/ic_launcher" android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false" android:supportsRtl="true"
         android:dataExtractionRules="@xml/data_extraction_rules" android:fullBackupContent="false"
@@ -23,5 +26,9 @@
                 <data android:scheme="io.github.mans230.rdpmonitor" android:host="pair" android:path="/confirm" />
             </intent-filter>
         </activity>
+        <activity-alias android:name=".alerting.AlertOverview" android:targetActivity=".MainActivity"
+            android:exported="false" />
+        <service android:name=".alerting.LiveAlertService" android:foregroundServiceType="dataSync"
+            android:exported="false" />
     </application>
 </manifest>

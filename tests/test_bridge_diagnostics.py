@@ -33,14 +33,16 @@ class BridgeDiagnosticsTests(unittest.TestCase):
 
     def test_live_health_uses_only_the_private_origin_and_reports_disabled_pairing(self):
         self.write(self.settings)
-        health = {"ok": True, "auth": "passkey", "mobile_pairing": False}
+        health = {"ok": True, "auth": "passkey", "mobile_pairing_supported": True, "mobile_pairing": False}
         reply = io.BytesIO(json.dumps(health).encode())
         reply.status = 200
         with mock.patch.object(pair_phone, "_serve_port_hint", return_value=None), \
                 mock.patch.object(pair_phone.urllib.request, "build_opener") as build:
             opener = build.return_value
             opener.open.return_value = reply
-            self.assertIn("running panel", pair_phone.bridge_status(self.state)[1])
+            message = pair_phone.bridge_status(self.state)[1]
+            self.assertIn("Enable mobile pairing on the server", message)
+            self.assertNotIn("Update", message)
             opener.open.assert_called_once_with(self.origin + "/health", timeout=5)
             healthy = io.BytesIO(json.dumps(health | {"mobile_pairing": True, "mobile_code_pairing": True}).encode())
             healthy.status = 200

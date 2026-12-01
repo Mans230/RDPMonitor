@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import io.github.mans230.rdpmonitor.*
+import io.github.mans230.rdpmonitor.alerting.AlertsScreen
 import io.github.mans230.rdpmonitor.data.DemoData
 import io.github.mans230.rdpmonitor.feature.activity.ActivityScreen
 import io.github.mans230.rdpmonitor.feature.bandwidth.BandwidthScreen
@@ -78,7 +79,9 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     val openFiles = { detail = null; model.destination(Destination.Files) }
     val directory: @Composable () -> Unit = {
         MoreScreen(open, { detail = null; connections() },
-            { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles)
+            { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles,
+            onAlerts = { detail = "PhoneAlerts" },
+            administration = state.administration)
     }
     ActionReviewDialog(state, model)
     OperationFeedback(state, model, openBrowser)
@@ -131,15 +134,10 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                     }
                 }
                 if (snapshot != null && !state.demo && (!state.connected || state.readingsStale)) item {
-                    Notice(if (!state.connected) "Session ended · readings are stale" else "Connection interrupted · readings are stale", true)
-                    if (!state.connected) CossTextButton(onClick = model::reconnect) { Text("Sign in again") }
+                    StaleReadingBanner(state, onRetry = model::refresh, onSignIn = model::reconnect)
                 }
                 if (samplesPaused && state.connected && !state.readingsStale) item {
                     Notice("The server is responding but has not sent a new monitoring sample in 15 seconds.", true)
-                }
-                if (snapshot != null && !state.demo && state.connected && snapshot.stale) item {
-                    val age = snapshot.sampleAgeSeconds?.let { (it + 0.5).toLong() }
-                    Notice(if (age != null) "Server paused — no new sample for $age s." else "Server paused — no new sample was reported.", true)
                 }
                 state.message?.let { message -> item { Notice(message, true) } }
                 if (state.actionBusy || state.actionResult != null) item {
@@ -149,6 +147,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                 item {
                     Column(pageMotion(route), verticalArrangement = Arrangement.spacedBy(PageStackGap)) {
                         if (workspaceContent != null) workspaceContent()
+                        else if (detail == "PhoneAlerts") AlertsScreen(state.selected, state.connected && !state.demo) { open(Feature.Settings) }
                         else if (selected == null && state.destination == Destination.More) directory()
                         else if (selected == null && state.destination == Destination.Files) ServerFilesScreen(state, model)
                         else if (snapshot == null) {
@@ -178,13 +177,34 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     }
 }
 
+/**
+ * The one stale-reading banner. It names the exact last-reading time and never lets old values
+ * read as live; Retry is available even while disconnected so a restored session can resume.
+ */
+@Composable internal fun StaleReadingBanner(state: AppState, onRetry: () -> Unit, onSignIn: () -> Unit) {
+    val snapshot = state.snapshot ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val paused = state.connected && !state.snapshotFromCache && snapshot.stale
+        val age = snapshot.sampleAgeSeconds?.let { (it + 0.5).toLong() }
+        val message = if (paused) {
+            val detail = if (age != null) "no new sample for $age s" else "no new sample was reported"
+            "Server paused — $detail. Last reading at ${readingTimestamp(snapshot.capturedAt)}."
+        } else staleReadingNotice(state.connected, state.snapshotFromCache, snapshot.capturedAt)
+        Notice(message, true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CossTextButton(onClick = onRetry) { Text("Retry") }
+            if (!state.connected) CossTextButton(onClick = onSignIn) { Text("Sign in again") }
+        }
+    }
+}
+
 /** Routes whose screen shows its own state notice instead of a heading; the shell names them once. */
 internal fun shellPageTitle(selected: Feature?, destination: Destination): String? =
     if (selected == null && destination == Destination.Files) "Server files" else null
 
 /** The documents a route owns; the single header refresh reloads exactly these. */
 internal fun sectionDocumentPaths(selected: Feature?, destination: Destination, administration: Boolean): List<String> = when {
-    selected != null -> ToolCatalog.documents(selected).map { it.second }
+    selected != null -> ToolCatalog.documentsFor(selected, administration).map { it.second }
     destination == Destination.Activity -> activityDocumentPaths(administration)
     destination == Destination.Bandwidth -> bandwidthDocumentPaths(administration)
     destination == Destination.Overview -> if (administration) listOf("/api/backup", "/api/sysinfo") else emptyList()
