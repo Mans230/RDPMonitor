@@ -78,7 +78,8 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     val openFiles = { detail = null; model.destination(Destination.Files) }
     val directory: @Composable () -> Unit = {
         MoreScreen(open, { detail = null; connections() },
-            { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles)
+            { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles,
+            administration = state.administration)
     }
     ActionReviewDialog(state, model)
     OperationFeedback(state, model, openBrowser)
@@ -180,7 +181,7 @@ internal fun shellPageTitle(selected: Feature?, destination: Destination): Strin
 
 /** The documents a route owns; the single header refresh reloads exactly these. */
 internal fun sectionDocumentPaths(selected: Feature?, destination: Destination, administration: Boolean): List<String> = when {
-    selected != null -> ToolCatalog.documents(selected).map { it.second }
+    selected != null -> ToolCatalog.documentsFor(selected, administration).map { it.second }
     destination == Destination.Activity -> activityDocumentPaths(administration)
     destination == Destination.Bandwidth -> bandwidthDocumentPaths(administration)
     destination == Destination.Overview -> if (administration) listOf("/api/backup", "/api/sysinfo") else emptyList()

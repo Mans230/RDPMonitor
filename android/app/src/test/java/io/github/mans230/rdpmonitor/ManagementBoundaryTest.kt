@@ -27,6 +27,31 @@ class ManagementBoundaryTest {
         assertEquals(30L, traffic.uploadBytes)
         assertTrue(runCatching { SnapshotDecoder.traffic(Json.parseToJsonElement("""{"days":[{"date":"2026-11-10","down":-1,"up":0}]}""")) }.isFailure)
     }
+    @Test fun monitoringScopeRequestsOnlyReadAllowListedDocuments() {
+        val readPaths = setOf("/api/session", "/api/stats", "/api/history", "/api/apps/history", "/api/apps/icon", "/api/bandwidth/usage", "/api/docs")
+        Feature.entries.forEach { feature ->
+            val monitoring = ToolCatalog.documentsFor(feature, administration = false).map { it.second }
+            monitoring.forEach { path ->
+                assertTrue("$feature requested $path outside the monitoring allow-list", path.substringBefore('?') in readPaths)
+            }
+            // With administration the full catalog is unchanged and every path is a known manage/read path.
+            val managed = ToolCatalog.documentsFor(feature, administration = true).map { it.second }
+            assertEquals(ToolCatalog.documents(feature).map { it.second }, managed)
+        }
+        // Reference is read-only and therefore available in both scopes.
+        assertEquals(listOf("/api/docs"), ToolCatalog.documentsFor(Feature.Reference, administration = false).map { it.second })
+        // Administration-only features request nothing while monitoring; with administration their own catalog applies
+        // (Diagnostics owns no documents and is exercised by its request-driven runner, so it is checked via scope only).
+        listOf(Feature.Protection, Feature.Backups, Feature.Settings, Feature.Automation).forEach { feature ->
+            assertTrue(ToolCatalog.documentsFor(feature, administration = false).isEmpty())
+            assertTrue(ToolCatalog.documentsFor(feature, administration = true).isNotEmpty())
+        }
+        assertTrue(ToolCatalog.documentsFor(Feature.Diagnostics, administration = false).isEmpty())
+        assertTrue(Feature.Reference.requiresAdministration.not())
+        // Processes/History/Diagnostics consume the live Snapshot or a user-started request, not the catalog.
+        assertTrue(Feature.History.requiresAdministration.not())
+        assertTrue(Feature.Protection.requiresAdministration)
+    }
     @Test fun sectionsHaveDataOrContextualOperationsAndUpdateUsesSupportedApplyOperation() {
         Feature.entries.forEach { feature ->
             // These views consume the live Snapshot or the diagnostic request selected by the user.

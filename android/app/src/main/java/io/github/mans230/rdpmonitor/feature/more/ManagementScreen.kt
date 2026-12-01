@@ -123,17 +123,20 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
 
 @Composable fun ManagementScreen(feature: Feature, state: AppState, model: RdpViewModel, openBrowser: (String) -> Unit,
     onFeature: (Feature) -> Unit = {}) {
-    val documents = ToolCatalog.documents(feature)
-    LaunchedEffect(feature, state.selected?.id, state.demo) { if (documents.isNotEmpty()) model.loadDocuments(documents.map { it.second }) }
+    val administration = state.administration && !state.demo
+    val documents = ToolCatalog.documentsFor(feature, administration)
+    LaunchedEffect(feature, state.selected?.id, state.demo, administration) { if (documents.isNotEmpty()) model.loadDocuments(documents.map { it.second }) }
     val edit: (Tool, Map<String, String>) -> Unit = model::editTool
     PageTitle(feature.title, feature.summary)
     if (state.demo) Notice("Demo mode. Server reads and changes are disabled.")
     else if (!state.connected) Notice("Session ended. Use Sign in again above to resume server tools.")
-    else if (!state.administration) {
-        Notice("This session has monitoring access only. Reconnect and approve administration access to use server tools.")
-        CossOutlinedButton(onClick = { model.reconnect(management = true) }) { Text("Approve administration for this server") }
+    else if (!administration) {
+        if (feature.requiresAdministration) {
+            Notice("Requires administration. This section reads and changes server settings that monitoring access cannot open.")
+            CossOutlinedButton(onClick = { model.reconnect(management = true) }) { Text("Approve administration for this server") }
+        } else Notice("This session has monitoring access only. Reconnect and approve administration access to use server tools.")
     }
-    if (state.documentLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Signal)
+    if (state.administration) if (state.documentLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Signal)
     val controls = if (state.administration && state.connected && !state.demo && !state.actionBusy) edit else null
     fun document(path: String) = if (state.demo) DemoDocuments.at(path) else state.documents[path]
     if (feature == Feature.RdpAccess && !state.demo && state.connected && state.administration) {
@@ -149,7 +152,12 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
         val tools = ToolCatalog.tools(feature).filter { feature != Feature.Commands || it.action == "run_command" }
         val ownedDocuments = if (feature == Feature.Commands) emptyList() else documents
         val owners = (ownedDocuments.map { documentSection(feature, it.second) } + tools.map { toolSection(feature, it) }).distinct()
-        owners.forEach { owner ->
+        if (!administration && feature.requiresAdministration) CossFrame("Monitoring tools", description = "These areas stay read-only in a monitoring session. Approve administration to open the server settings this page owns.") { CossPanel {
+            listOf(Feature.Reference, Feature.Diagnostics, Feature.History).filter { it != feature }.forEach { target ->
+                DirectoryRow(target.title) { onFeature(target) }
+            }
+        } }
+        else owners.forEach { owner ->
             val ownedTools = tools.filter { toolSection(feature, it) == owner }
             val parts = ownedDocuments.filter { documentSection(feature, it.second) == owner || feature == Feature.Cloud && owner in setOf("System image", "Cloud destinations") && it.second == "/api/setup" || feature == Feature.Updates && owner == "Update policy" && it.second == "/api/suite-update" }
             CossFrame(owner) {
@@ -169,7 +177,7 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
                             }
                             else -> true
                         } }) }
-                        ?: Text(if (state.documentLoading) "Loading $title…" else "$title unavailable. Refresh to retry.", color = Muted)
+                        ?: Text(if (state.documentLoading) "Loading $title…" else if (administration) "$title unavailable. Refresh to retry." else "$title needs administration access.", color = Muted)
                 }
             }
             if (ownedTools.isNotEmpty()) CossPanel { ContextualTools(ownedTools, state) { edit(it, existingValues(it, state)) } }
