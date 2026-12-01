@@ -144,7 +144,9 @@ object SnapshotDecoder {
             },
             appGroups(root, cores),
             root.count("proc_count"),
-            networkTelemetry(root["network"]), liveResources(root)
+            networkTelemetry(root["network"]), liveResources(root),
+            stale = (root["stale"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true,
+            sampleAgeSeconds = root.number("sample_age")?.takeIf { it >= 0 }
         )
     }
 }
