@@ -19,6 +19,58 @@ Install `app/build/outputs/apk/debug/app-debug.apk`. Android 8.0 / API 26 or new
 is required. The debug application ID ends in `.dev`, so it can coexist with a
 future release build. Release signing credentials do not belong in this repo.
 
+## Signed releases
+
+From `android`, with JDK 21 and Android SDK platform/build tools 36 installed,
+set the following in a private shell. Use the existing release key for updates;
+do not commit the keystore, passwords or generated artifacts.
+
+```powershell
+$env:ANDROID_KEYSTORE_PATH = 'C:\secure\rdpmonitor-release.jks'
+$env:ANDROID_KEYSTORE_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Keystore password' -AsSecureString)).Password
+$env:ANDROID_KEY_ALIAS = Read-Host 'Key alias'
+$env:ANDROID_KEY_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Key password' -AsSecureString)).Password
+.\scripts\build-release.ps1
+# Equivalent Gradle invocation:
+.\gradlew.bat --no-daemon :app:assembleRelease :app:bundleRelease
+```
+
+The four `ANDROID_*` values may instead be supplied as Gradle properties of the
+same names, preferably in a protected user-level `gradle.properties`; properties
+take precedence over environment variables. Relative keystore paths resolve
+against the `android` directory. The script requires the passwords and alias in
+the environment and accepts `-KeystorePath`. A missing signing value or file
+fails the release build; debug builds do not require signing material.
+
+Defaults are version code `18` and version name `0.12.1`. For a new release,
+choose a monotonically increasing version code and a matching version name:
+
+```powershell
+.\scripts\build-release.ps1 -VersionCode 19 -VersionName '0.12.2'
+# Or: .\gradlew.bat :app:assembleRelease :app:bundleRelease -PversionCode=19 -PversionName=0.12.2
+```
+
+Record the version, commit and signing certificate fingerprint with the release
+and tag that commit (for example, `android-v0.12.2`) according to the release
+process. Building does not create a tag, publish or deploy. Outputs are
+`app/build/outputs/apk/release/app-release.apk` and
+`app/build/outputs/bundle/release/app-release.aab`.
+
+For CI, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64-encoded
+keystore file), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD`. Non-PR runs with all four build and retain signed APK/AAB
+artifacts; none configured skips the job's build, and partial configuration
+fails. PRs never access these secrets. The existing suite publication job is
+unchanged. Set the CI variable `GOOGLE_WEB_CLIENT_ID` if Google sign-in is required.
+
+The release package `io.github.mans230.rdpmonitor` needs its own registered
+Android OAuth client for the **release signing certificate SHA-1**, distinct from
+the `.dev` debug client. Obtain the SHA-1 from the release certificate using
+`keytool -list -v -keystore <keystore> -alias <alias>`. If Google sign-in is
+used, also supply the appropriate web client ID via `-PgoogleWebClientId=...`.
+An upload key and an app-store app-signing key may have different SHA-1s; register
+the certificate that signs the APK installed on the device.
+
 Choose **Explore offline demo** to inspect every native destination without a
 server. All demo screens are explicitly marked; none execute Windows commands.
 

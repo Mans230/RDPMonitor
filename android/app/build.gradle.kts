@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+val releaseSigningNames = listOf(
+    "ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD"
+)
+val releaseSigning = releaseSigningNames.associateWith { name ->
+    providers.gradleProperty(name).orElse(providers.environmentVariable(name)).orNull?.takeIf { it.isNotBlank() }
+}
+
 android {
     namespace = "io.github.mans230.rdpmonitor"
     compileSdk = 36
@@ -11,14 +19,26 @@ android {
         applicationId = "io.github.mans230.rdpmonitor"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.12.1"
+        versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(18)
+        versionName = providers.gradleProperty("versionName").getOrElse("0.12.1")
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"" + providers.gradleProperty("googleWebClientId").getOrElse("").replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    signingConfigs {
+        create("release") {
+            releaseSigning["ANDROID_KEYSTORE_PATH"]?.let { storeFile = rootProject.file(it) }
+            storePassword = releaseSigning["ANDROID_KEYSTORE_PASSWORD"]
+            keyAlias = releaseSigning["ANDROID_KEY_ALIAS"]
+            keyPassword = releaseSigning["ANDROID_KEY_PASSWORD"]
+        }
+    }
     buildTypes {
         debug { applicationIdSuffix = ".dev" }
-        release { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") }
+        release {
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("release")
+        }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildFeatures { compose = true; buildConfig = true }
@@ -28,6 +48,20 @@ android {
         unitTests.all {
             it.maxHeapSize = "3g"
             it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name == "preReleaseBuild") {
+        doFirst {
+            val missing = releaseSigningNames.filter { releaseSigning[it] == null }
+            check(missing.isEmpty()) {
+                "Release signing requires these environment variables or Gradle properties: ${missing.joinToString()}"
+            }
+            check(rootProject.file(releaseSigning.getValue("ANDROID_KEYSTORE_PATH")!!).isFile) {
+                "Release signing keystore does not exist: ANDROID_KEYSTORE_PATH"
+            }
         }
     }
 }
