@@ -21,6 +21,7 @@ If there is a password in the settings, it is used AES (pyzipper) — The file o
 """
 
 import os
+import threading
 import time
 import json
 import fnmatch
@@ -45,8 +46,9 @@ BACKUP_DIR = os.path.join(TOOL_ROOT, "local_backups")
 # Read batch size during partitioning — 8MB So that the entire file is not read in memory
 CHUNK_SIZE = 8 * 1024 * 1024
 
-# Files currently being uploaded on Telegram — Do not delete them during cleaning
-_files_in_use = set()
+# Files held by the scheduler and by outstanding uploads — Do not delete them during cleaning
+_files_in_use = {}
+_files_in_use_lock = threading.Lock()
 
 # Statistics of the last successful backup — He reads it scheduler To report
 LAST_STATS = {"count": 0, "size": 0, "errors": 0, "verified": None, "sha256": "", "signature": None}
@@ -60,11 +62,19 @@ class _Cancelled(Exception):
 
 
 def mark_in_use(path):
-    _files_in_use.add(os.path.abspath(path))
+    path = os.path.abspath(path)
+    with _files_in_use_lock:
+        _files_in_use[path] = _files_in_use.get(path, 0) + 1
 
 
 def unmark_in_use(path):
-    _files_in_use.discard(os.path.abspath(path))
+    path = os.path.abspath(path)
+    with _files_in_use_lock:
+        count = _files_in_use.get(path, 0)
+        if count > 1:
+            _files_in_use[path] = count - 1
+        else:
+            _files_in_use.pop(path, None)
 
 
 def _is_cancelled(cancel_event):

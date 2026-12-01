@@ -193,7 +193,7 @@ class AppJourneyTest {
         preview()
         workspace("Network & bandwidth")
         ui.onNodeWithText("Network & bandwidth").performClick()
-        workspace("Current host traffic")
+        workspace("Live network")
         ui.onNodeWithText("Download").assertIsDisplayed()
         ui.onNodeWithText("Upload").assertIsDisplayed()
         dock("Activity")

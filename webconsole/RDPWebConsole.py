@@ -28,13 +28,15 @@ import mobile_files
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(BASE_DIR))
 from audit_store import append_event, read_events, summarize
-from bandwidth import adapter_rates
+from bandwidth import adapter_rates, NetworkHistory
 # Default to the suite root (parent of this webconsole folder) instead of a
 # hard-coded C:\RDPMonitor, so the panel follows wherever the suite is installed.
 RDPDIR = os.environ.get("RDPWC_RDPDIR") or os.path.dirname(BASE_DIR)
 STATE_FILE = os.path.join(BASE_DIR, "webconsole_state.json")
 HIST_FILE = os.path.join(BASE_DIR, "webconsole_history.json")
 APP_HISTORY = AppHistory(os.path.join(BASE_DIR, "webconsole_app_history.sqlite3"))
+NETWORK_HISTORY = NetworkHistory()
+LIVE_RESOURCES = collections.deque(maxlen=301)
 AUDIT_FILE = os.path.join(BASE_DIR, "webconsole_audit.jsonl")
 USAGE_FILE = os.path.join(BASE_DIR, "usage_audit.jsonl")
 PID_FILE = os.path.join(BASE_DIR, "webconsole.pid")
@@ -400,8 +402,10 @@ def sample_once():
         except Exception: pass
 
         nics, nmap, network_error = [], {}, None
+        network_wall_time, network_monotonic_time = time.time(), time.monotonic()
         try:
             counters = psutil.net_io_counters(pernic=True, nowrap=False) or {}
+            network_wall_time, network_monotonic_time = time.time(), time.monotonic()
             addrs = psutil.net_if_addrs() or {}
             stats = psutil.net_if_stats() or {}
             for name, c in counters.items():
@@ -416,6 +420,8 @@ def sample_once():
                              "speed": getattr(st, "speed", None) if st else None, "ips": ips})
         except Exception as exc:
             network_error = "Network counters unavailable: " + type(exc).__name__
+        NETWORK_HISTORY.observe(nmap if network_error is None else None,
+                                sampled_at=network_wall_time, monotonic_at=network_monotonic_time)
 
         apps = collections.defaultdict(lambda: {"cpu": 0.0, "ram": 0, "io_r": 0, "io_w": 0, "procs": 0, "pids": []})
         incomplete_apps = set()
@@ -501,6 +507,11 @@ def sample_once():
                 "sessions": rdp_sessions() if (int(now) % 10) < 2 or not LIVE.get("sessions") else LIVE.get("sessions"),
                 "rdp_ips": get_rdp_ips() if (int(now) % 30) < 2 or not LIVE.get("rdp_ips") else LIVE.get("rdp_ips")}
         with _lock:
+            if LIVE_RESOURCES and now <= LIVE_RESOURCES[-1]["t"]:
+                LIVE_RESOURCES.clear()
+            LIVE_RESOURCES.append({"t": now, "c": snap["cpu"]["pct"], "r": snap["ram"]["pct"]})
+            while LIVE_RESOURCES and LIVE_RESOURCES[0]["t"] < now - 300:
+                LIVE_RESOURCES.popleft()
             LIVE.clear(); LIVE.update(snap)
     except Exception as e:
         LAST_ERR = repr(e)
@@ -2052,7 +2063,10 @@ class Handler(BaseHTTPRequestHandler):
         if active_session.get('mobile') and u.path not in mobile_paths:
             return self._json(403, {'error': 'This app session has monitoring access only.'})
         if u.path == "/api/stats":
-            with _lock: s = dict(LIVE)
+            with _lock:
+                s = dict(LIVE)
+                s["live_history"] = list(LIVE_RESOURCES)
+            s["network"] = NETWORK_HISTORY.snapshot()
             s["err"] = LAST_ERR
             return self._json(200, s)
         if u.path == "/api/apps/icon":

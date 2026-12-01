@@ -78,6 +78,34 @@ class FileTransferApiTest {
         assertNull(privateDesktopAddress("https://public.example", 3389))
     }
 
+    /** One address can answer an old panel, a proxy page or a refused grant; each needs its own state. */
+    private fun filesClient(status: Int, body: String? = null, scope: String = "administration") =
+        PanelApi(OkHttpClient.Builder().addInterceptor { chain ->
+            val response = reply(chain.request(), status)
+            response.body((body ?: "").toResponseBody(null))
+            response.build()
+        }.build()).FilesConnection(profile) { session.copy(scope = scope) }
+
+    @Test fun anOlderServerAndAProxyPageAreReportedAsUnsupported() = runBlocking {
+        assertEquals(DataResult.PairingUnavailable, filesClient(404).limits())
+        assertEquals(DataResult.PairingUnavailable, filesClient(501).limits())
+        assertEquals(DataResult.PairingUnavailable, filesClient(200, "<html>Sign in</html>").limits())
+        assertEquals(DataResult.PairingUnavailable, filesClient(200, """{"roots":"nope"}""").limits())
+    }
+
+    @Test fun aRedirectedTransferRequestAsksForASignIn() = runBlocking {
+        assertEquals(DataResult.SignInRequired, filesClient(302).limits())
+        assertEquals(DataResult.SignInRequired, filesClient(401).limits())
+    }
+
+    @Test fun aRefusedGrantIsToldApartByItsOwnScope() = runBlocking {
+        assertEquals(DataResult.Failed("This monitoring connection does not have permission for that file operation."
+            + " Approve administration access on Windows to use file transfers."),
+            filesClient(403, scope = "monitoring:read").limits())
+        assertEquals(DataResult.Failed("This server did not allow that file operation for this connection."),
+            filesClient(403).limits())
+    }
+
     private fun reply(request: Request, code: Int) = Response.Builder().request(request)
         .protocol(Protocol.HTTP_1_1).message("Fixture").code(code)
 }

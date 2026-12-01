@@ -13,6 +13,26 @@ data class AppSession(val profileId: String, val origin: String, val cookie: Str
 
 data class AppHistoryPoint(val capturedAt: Long, val cpu: Double?, val memoryBytes: Long?)
 data class ResourcePoint(val secondsAgo: Int, val cpu: Double?, val ram: Double?)
+data class NetworkInterval(val startAt: Long, val endAt: Long, val seconds: Double,
+                           val downloadBytes: Long, val uploadBytes: Long) {
+    val downloadBps get() = downloadBytes / seconds
+    val uploadBps get() = uploadBytes / seconds
+}
+
+enum class NetworkStatus {
+    Measured, WarmingUp, Unavailable, Stale, SamplingGap, AdaptersChanged, CounterReset, ClockChanged
+}
+
+data class NetworkTelemetry(val sampledAt: Long?, val asOf: Long?, val status: NetworkStatus, val points: List<NetworkInterval>) {
+    val current get() = points.lastOrNull()?.takeIf { status == NetworkStatus.Measured && it.endAt == sampledAt }
+
+    fun window(seconds: Int): List<NetworkInterval> {
+        val end = asOf ?: return emptyList()
+        val start = end - seconds * 1000L
+        return points.filter { it.startAt >= start && it.endAt <= end }
+    }
+}
+
 data class ProcessRow(val pid: Int, val name: String, val cpu: Double?, val memoryBytes: Long?)
 /**
  * One executable group from /api/stats "apps", where the server combines every process sharing a name.
@@ -29,7 +49,8 @@ data class Snapshot(val host: String, val cpu: Double?, val ram: Double?, val ra
                     val downloadBps: Double?, val uploadBps: Double?, val sessions: Int?, val disks: List<DiskRow>,
                     val processes: List<ProcessRow>, val history: List<ResourcePoint>, val capturedAt: Long,
                     val cores: Int? = null, val remoteSessions: List<RemoteSession> = emptyList(),
-                    val apps: List<AppGroup>? = null, val processCount: Int? = null)
+                    val apps: List<AppGroup>? = null, val processCount: Int? = null,
+                    val network: NetworkTelemetry? = null, val liveHistory: List<ResourcePoint> = emptyList())
 data class TrafficDay(val label: String, val downloadBytes: Long, val uploadBytes: Long) {
     val totalBytes get() = downloadBytes + uploadBytes
 }

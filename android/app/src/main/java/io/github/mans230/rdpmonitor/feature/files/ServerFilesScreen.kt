@@ -42,23 +42,50 @@ private data class Progress(val current: Long = 0, val total: Long? = null) {
     val fraction get() = total?.takeIf { it > 0 }?.let { (current.toDouble() / it).toFloat().coerceIn(0f, 1f) }
 }
 
+/**
+ * The action that actually clears a server state, so a denied or unconfigured page is never a dead
+ * end. Labels match the management screen so one action reads the same everywhere.
+ */
+private enum class FilesFix(val label: String) { SignIn("Sign in again"), Administration("Approve administration for this server"), Refresh("Check again") }
+
+private data class FilesNotice(val headline: String, val detail: String, val fixes: List<FilesFix>)
+
+/**
+ * One honest line per server state. An unconfigured server, a session this server denies and a
+ * monitoring grant that can only read are different situations with different fixes.
+ */
+private fun filesNotice(info: DataResult<TransferLimits>?, administration: Boolean): FilesNotice = when {
+    info == null -> FilesNotice("Checking transfers", "Reading this server's transfer settings.", listOf(FilesFix.Refresh))
+    info is DataResult.Ready -> FilesNotice("No transfer folders are available",
+        "The Windows owner has to prepare the dedicated transfer folder before files can be listed.", listOf(FilesFix.Refresh))
+    info is DataResult.SignInRequired -> FilesNotice("Session ended", "Sign in again to use this server's files.", listOf(FilesFix.SignIn))
+    info is DataResult.PairingUnavailable -> FilesNotice("Transfers are not enabled here",
+        "This server has no file-transfer API. On Windows, create the transfer folder, enable mobile file transfers and restart the panel.",
+        listOf(FilesFix.Refresh))
+    info is DataResult.Failed -> FilesNotice(info.message,
+        if (administration) "This server refused the file request. Nothing was transferred."
+        else "A monitoring connection can browse and download only. Uploading or changing files needs an owner-approved administration connection.",
+        if (administration) listOf(FilesFix.Refresh) else listOf(FilesFix.Administration, FilesFix.Refresh))
+    else -> FilesNotice("Transfers are unavailable", "This server refused the file request. Nothing was transferred.", listOf(FilesFix.Refresh))
+}
+
 @Composable
 internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
-    PageTitle("Server files", "Browse and transfer files in an approved Windows folder.")
     val client = remember(state.selected?.id, state.connected, state.demo, state.administration) {
         if (state.connected && !state.demo) model.filesConnection() else null
     }
     if (client == null) {
         Notice(if (state.demo) "Connect to a real server to transfer files." else "Reconnect to open server files.")
     } else key(state.selected?.id) {
-        ConnectedFiles(client)
+        ConnectedFiles(client, state.administration, model)
     }
 }
 
-@Composable private fun ConnectedFiles(client: PanelApi.FilesConnection) {
+@Composable private fun ConnectedFiles(client: PanelApi.FilesConnection, administration: Boolean, model: RdpViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
+    var recheck by remember { mutableIntStateOf(0) }
     var limits by remember { mutableStateOf<DataResult<TransferLimits>?>(null) }
     var root by remember { mutableStateOf<TransferRoot?>(null) }
     var path by remember { mutableStateOf("") }
@@ -75,9 +102,25 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
 
     fun scratch() = File(context.cacheDir, "rdp-transfer-${UUID.randomUUID()}.part")
 
+    fun clearResult() {
+        resultMessage = null
+        progressFlow.value = Progress()
+    }
+
+    fun runFix(fix: FilesFix) {
+        when (fix) {
+            FilesFix.SignIn -> model.reconnect()
+            FilesFix.Administration -> model.reconnect(management = true)
+            FilesFix.Refresh -> { clearResult(); recheck++ }
+        }
+    }
+
     fun runTransfer(task: Transfer) {
-        if (busy) return
-        val allowed = (limits as? DataResult.Ready)?.value ?: return
+        val allowed = (limits as? DataResult.Ready)?.value
+        if (busy || allowed == null) {
+            task.temp.delete()
+            return
+        }
         draft = task
         busy = true
         resultMessage = null
@@ -120,7 +163,7 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
     }
 
     draft?.let { task -> DisposableEffect(task) { onDispose { task.temp.delete() } } }
-    LaunchedEffect(client) {
+    LaunchedEffect(client, recheck) {
         limits = client.limits()
         root = (limits as? DataResult.Ready)?.value?.roots?.firstOrNull()
     }
@@ -147,25 +190,34 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
     val active = root
     val transferLimits = (limits as? DataResult.Ready)?.value
     if (active == null || transferLimits == null) {
-        val info = limits
-        Text(if (info == null) "Checking transfers."
-            else if (info is DataResult.Ready) "No transfer folders are available."
-            else transferMessage(info), color = Muted)
+        val files = filesNotice(limits, administration)
+        CossPanel(inset = 12.dp) {
+            Text(files.headline, style = MaterialTheme.typography.titleMedium)
+            Text(files.detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+            files.fixes.forEach { fix -> CossTextButton(onClick = { runFix(fix) }) { Text(fix.label) } }
+        }
         return
     }
 
-    fun goUp() { path = path.substringBeforeLast('/', "") }
+    fun goUp() {
+        clearResult()
+        path = path.substringBeforeLast('/', "")
+    }
     BackHandler(enabled = path.isNotEmpty() && draft == null) { goUp() }
 
-    CossPanel(inset = 14.dp) {
-        Text(if (path.isBlank()) active.name else path.replace("/", " / "), style = MaterialTheme.typography.titleMedium)
-        if (!active.canUpload) Text("Read-only access", color = Muted)
+    CossPanel(inset = 12.dp) {
+        Text(if (path.isBlank()) active.name else path.replace("/", " / "), style = MaterialTheme.typography.bodyMedium)
+        if (!active.canUpload) {
+            Text("Read-only access. Uploading needs an owner-approved administration connection.",
+                color = Muted, style = MaterialTheme.typography.bodySmall)
+            CossTextButton(onClick = { runFix(FilesFix.Administration) }) { Text(FilesFix.Administration.label) }
+        }
         if (path.isNotEmpty()) CossTextButton(onClick = ::goUp, enabled = !busy && draft == null) { Text("Up one folder") }
         if (active.canUpload) CossButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy && draft == null) { Text("Upload file") }
-        CossTextButton(onClick = { reload++ }, enabled = !busy && !loading) { Text("Refresh folder") }
+        CossTextButton(onClick = { clearResult(); reload++ }, enabled = !busy && !loading) { Text("Refresh folder") }
     }
 
-    if (busy || draft != null || resultMessage != null) CossPanel(inset = 14.dp) {
+    if (busy || draft != null || resultMessage != null) CossPanel(inset = 12.dp) {
         Text(resultMessage ?: "Transferring file", style = MaterialTheme.typography.titleMedium)
         if (busy) {
             val fraction = progress.fraction
@@ -173,12 +225,16 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
             else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
         }
         progress.total?.let { Text("${bytes(progress.current)} of ${bytes(it)}", color = Muted) }
-        if (draft != null) Text("Keep this screen open to resume after a connection drop.", color = Muted,
-            style = MaterialTheme.typography.bodySmall)
         val pending = draft
-        if (pending != null && !busy) {
-            CossButton(onClick = { runTransfer(pending) }) { Text("Resume transfer") }
-            CossTextButton(onClick = { draft = null; resultMessage = null; progressFlow.value = Progress() }) { Text("Discard partial transfer") }
+        if (pending != null) {
+            Text(if (busy) "Keep this screen open to resume after a connection drop."
+                else "This transfer stopped before it finished.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            if (!busy) {
+                CossButton(onClick = { runTransfer(pending) }) { Text("Resume transfer") }
+                CossTextButton(onClick = { draft = null; clearResult() }) { Text("Discard partial transfer") }
+            }
+        } else if (!busy) {
+            CossTextButton(onClick = ::clearResult) { Text("Dismiss") }
         }
     }
 
@@ -192,8 +248,8 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
                     DirectoryRow(entry.name) {
                         if (busy || draft != null || loading) return@DirectoryRow
                         if (entry.folder) {
+                            clearResult()
                             path = entry.path
-                            resultMessage = null
                         } else if (entry.size == null || entry.size !in 0..transferLimits.maxBytes) {
                             resultMessage = "This file is unavailable or exceeds the transfer limit."
                         } else {
@@ -302,7 +358,7 @@ private suspend fun upload(client: PanelApi.FilesConnection, resolver: ContentRe
 }
 
 private fun transferMessage(result: DataResult<*>) = when (result) {
-    DataResult.PairingUnavailable -> "File transfers are unavailable on this server or this transfer expired."
+    DataResult.PairingUnavailable -> "This server does not offer file transfers yet."
     DataResult.SignInRequired -> "Reconnect to the server to use its files."
     is DataResult.Failed -> result.message
     is DataResult.Ready -> ""

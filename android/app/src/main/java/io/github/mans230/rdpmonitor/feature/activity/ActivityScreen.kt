@@ -17,7 +17,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     var section by rememberSaveable(processesOnly) { mutableIntStateOf(if (processesOnly) 2 else 0) }
     PageTitle(if (processesOnly) "Processes" else "Activity", "Recorded server events and current process readings.")
     CossSegments(listOf("Events", "Apps", "Processes"), section, { section = it }, Modifier.fillMaxWidth())
-    Column(pageMotion(section, fade = false), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(pageMotion(section, fade = false), verticalArrangement = Arrangement.spacedBy(PageStackGap)) {
         if (section == 0) {
             eventsHeader()
             CossPanel(inset = 14.dp) {

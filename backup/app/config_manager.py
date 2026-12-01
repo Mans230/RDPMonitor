@@ -21,7 +21,21 @@ import secrets_store
 SCHEMA_VERSION = 2
 
 _save_lock = threading.Lock()
+CONFIG_LOCK = threading.RLock()
 _NO_WINDOW = 0x08000000
+
+
+def config_snapshot(cfg):
+    with CONFIG_LOCK:
+        return copy.deepcopy(cfg)
+
+
+def replace_config(cfg, new):
+    with CONFIG_LOCK:
+        obsolete = cfg.keys() - new.keys()
+        cfg.update(new)
+        for key in obsolete:
+            del cfg[key]
 
 
 def config_version(cfg):

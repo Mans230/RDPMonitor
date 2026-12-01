@@ -86,11 +86,29 @@ private data class OverviewReading(val label: String, val value: String, val not
     MetricRow("Upload", rate(snapshot.uploadBps))
 }
 
+/** Windows the history page offers; the first three read live two-second samples. */
+internal val resourceHistoryWindows = listOf(30, 60, 300, 1_800)
+
+/** True when a window is served by the server's live sampler rather than recorded history. */
+internal fun resourceWindowIsLive(seconds: Int) = seconds <= 300
+
+internal fun resourceWindowLabel(seconds: Int) = if (seconds < 60) "$seconds s" else if (seconds < 3_600) "${seconds / 60} min" else "${seconds / 3_600} hr"
+
 @Composable fun ResourceHistory(snapshot: Snapshot) {
-    PageTitle("Resource history", "Recorded CPU and memory · last 30 minutes")
-    Section("CPU & memory", "One-minute readings · missing samples stay as gaps") {
+    var window by rememberSaveable { mutableIntStateOf(resourceHistoryWindows.lastIndex) }
+    val seconds = resourceHistoryWindows[window]
+    val live = resourceWindowIsLive(seconds)
+    val points = (if (live) snapshot.liveHistory else snapshot.history).filter { it.secondsAgo <= seconds }
+    PageTitle("Resource history", "CPU and memory as the server reports them")
+    CossSegments(resourceHistoryWindows.map(::resourceWindowLabel), window, { window = it }, Modifier.fillMaxWidth())
+    Section("CPU & memory", if (live) "Two-second live readings · missing samples stay as gaps" else "One-minute recorded readings · missing samples stay as gaps") {
         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { Text("— CPU", color = Signal); Text("— Memory", color = Muted) }
-        if (snapshot.history.none { it.secondsAgo <= 1_800 }) Text("No history received.", color = Muted) else ResourceChart(snapshot.history)
+        val empty = when {
+            live && snapshot.liveHistory.isEmpty() -> "This server does not report live readings."
+            live -> "No live readings in this window."
+            else -> "No recorded readings in this window."
+        }
+        if (points.isEmpty()) Text(empty, color = Muted) else ResourceChart(points, timeRangeSeconds = seconds)
     }
     Section("Network & storage") {
         MetricRow("Download", rate(snapshot.downloadBps)); MetricRow("Upload", rate(snapshot.uploadBps))

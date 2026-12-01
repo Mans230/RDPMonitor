@@ -234,6 +234,51 @@ class MobileFilesTests(unittest.TestCase):
         self.assertCountEqual([path.name for path in self.root.iterdir()],
                               ["result.txt", "empty.txt"])
 
+    def test_monitoring_read_session_browses_and_downloads_without_write(self):
+        (self.root / "notes.txt").write_bytes(b"abcdef")
+        self.state["mobile_files_monitoring_read"] = True
+        monitor = self.wc.create_session(self.addr, credential_hash="passkey:owner", mobile=True)
+        status, _, listing = self.request("GET", "list?root=transfer&path=", session=monitor)
+        self.assertEqual((status, [row["name"] for row in listing["entries"]]), (200, ["notes.txt"]))
+        route = "download?" + urlencode(dict(root="transfer", path="notes.txt"))
+        status, headers, data = self.request("GET", route, session=monitor, raw=True)
+        self.assertEqual((status, data), (200, b"abcdef"))
+        status, headers, data = self.request("GET", route, session=monitor,
+                                             headers={"Range": "bytes=4-", "If-Match": headers["ETag"]}, raw=True)
+        self.assertEqual((status, data, headers["Content-Range"]), (206, b"ef", "bytes 4-5/6"))
+        self.assertEqual(self.request("POST", "uploads", dict(root="transfer", path="", name="new.txt", size=1),
+                                      session=monitor)[0], 403)
+        self.assertEqual(self.request("GET", "uploads/" + "u" * 32, session=monitor)[0], 403)
+
+    def test_configured_permission_and_unavailable_states_stay_distinct(self):
+        monitor = self.wc.create_session(self.addr, credential_hash="passkey:owner", mobile=True)
+        status, _, body = self.request("GET", "roots", session=monitor)
+        self.assertEqual((status, body["error"]), (403, "File transfer is not available for this session."))
+        self.state["mobile_files_enabled"] = False
+        status, _, body = self.request("GET", "roots", session=monitor)
+        self.assertEqual((status, body["error"]), (404, "File transfer is unavailable."))
+        self.state["mobile_files_enabled"] = True
+        self.state["mobile_files_monitoring_read"] = True
+        self.assertEqual(self.request("GET", "roots", session=monitor)[0], 200)
+        status, _, body = self.request("POST", "uploads", dict(root="transfer", path="", name="x.txt", size=1),
+                                       session=monitor)
+        self.assertEqual((status, body["error"]), (403, "Owner administration required for uploads."))
+        admin = self.wc.create_session(self.addr, credential_hash="passkey:owner", mobile=True,
+                                       mobile_scope="administration")
+        self.assertTrue(self.request("GET", "roots", session=admin)[2]["roots"][0]["can_upload"])
+        self.assertFalse(self.request("GET", "roots", session=monitor)[2]["roots"][0]["can_upload"])
+
+    def test_upload_accepts_a_whole_chunk_and_commits_the_tail(self):
+        from mobile_files import CHUNK_BYTES
+        size = CHUNK_BYTES + 3
+        upload = self.start(name="big.bin", size=size)[2]["id"]
+        chunk = b"a" * CHUNK_BYTES
+        self.assertEqual(self.put(upload, 0, chunk)[2], {"offset": CHUNK_BYTES, "complete": False})
+        self.assertFalse((self.root / "big.bin").exists())
+        self.assertEqual(self.put(upload, CHUNK_BYTES, b"b" * 3)[2], {"offset": size, "complete": True})
+        self.assertEqual((self.root / "big.bin").stat().st_size, size)
+        self.assertEqual(self.request("GET", "uploads/" + upload)[2], {"offset": size, "complete": True})
+
 
 if __name__ == "__main__":
     unittest.main()

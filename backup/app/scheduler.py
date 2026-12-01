@@ -2,9 +2,9 @@
 """Backup mission coordinator + Daily scheduling + Automatic retry + Catch up on missed appointments.
 
     General contract (do not break it; the interface depends on it):
-    run_full_backup(cfg, tg=None, manual=False, progress_cb=None, cancel_event=None) -> bool
+    run_full_backup(cfg, tg=None, manual=False, progress_cb=None, cancel_event=None) -> str
         Pass progress_cb(percent, message) And cancel_event (threading.Event) For the engine.
-    run_with_retries(cfg, tg=None, manual=False, progress_cb=None, cancel_event=None) -> bool
+    run_with_retries(cfg, tg=None, manual=False, progress_cb=None, cancel_event=None) -> str
 
 Case file logs/last_run.json Stores the last successful run + Summary — It is used to catch up
 With the last back-up, be warned "There has been no successful backup since X An hour".
@@ -17,12 +17,18 @@ import socket
 import threading
 import datetime
 import subprocess
+from concurrent.futures import CancelledError, TimeoutError as FutureTimeout
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
+
+from config_manager import CONFIG_LOCK, config_snapshot
 
 from logger_utils import log, read_recent_logs
 from i18n import tr
 import backup_engine
 import cloud_uploader
 import monitor
+from telegram_bot import FileDelivery
 
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs", "last_run.json")
 RESULT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "control", "last_result.json")
@@ -160,16 +166,194 @@ def run_hook(cfg, which, status=""):
         return False
 
 
-def _zip_job(cfg, tg, kind_bot, started, progress_cb, cancel_event):
+def _is_cancelled(cancel_event):
+    return cancel_event is not None and cancel_event.is_set()
+
+
+@dataclass
+class _RetryBudget:
+    remaining: int
+    delay: int
+    cancel_event: threading.Event | None
+    attempt: int = 1
+
+    def wait(self):
+        if not self.remaining or _is_cancelled(self.cancel_event):
+            return False
+        self.remaining -= 1
+        self.attempt += 1
+        log(tr("core.scheduler.retry_wait", n=self.attempt, minutes=self.delay // 60))
+        if self.cancel_event is not None:
+            return not self.cancel_event.wait(self.delay)
+        time.sleep(self.delay)
+        return True
+
+
+def _wait_for_delivery(future, timeout, cancel_event):
+    deadline = time.monotonic() + max(0, timeout)
+    while True:
+        if _is_cancelled(cancel_event):
+            future.cancel()
+            return "unverified"
+        remaining = deadline - time.monotonic()
+        try:
+            return "delivered" if future.result(timeout=min(0.2, max(0, remaining))) else "failed"
+        except FutureTimeout:
+            if future.done():
+                return "failed"
+            if remaining <= 0:
+                # The server may have accepted the send before confirmation timed out.
+                future.cancel()
+                return "unverified"
+        except CancelledError:
+            return "unverified"
+        except Exception:
+            return "failed"
+
+
+def _cloud_targets(cfg, remotes):
+    return {**cfg, "cloud": {**cfg["cloud"], "remotes": remotes}}
+
+
+@dataclass
+class _ZipDelivery:
+    cloud: dict[str, tuple[bool, str]] = field(default_factory=dict)
+    links: dict[str, str] = field(default_factory=dict)
+    telegram: str = "not enabled"
+    telegram_link: bool = False
+    notes: list[str] = field(default_factory=list)
+
+
+def _deliver_zip(archive_path, cfg, tg, stats, size_mb, progress_cb, cancel_event, retry_budget):
+    tcfg = cfg["telegram"]
+    tg_enabled = tcfg.get("send_file", True) and tcfg.get("bot_enabled", True)
+    tg_configured = all(tcfg.get(key) for key in ("bot_token", "api_id", "api_hash", "chat_id"))
+    tg_active = tg_enabled and (tg_configured or bool(tg and tg.is_configured()))
+    verify_tg = tcfg.get("verify_delivery", True)
+    tg_timeout = int(tcfg.get("delivery_timeout", 3600))
+    direct = size_mb <= float(tcfg.get("direct_max_mb", 45))
+    remotes = list(dict.fromkeys(cloud_uploader._normalized_remotes(cfg)))
+    allow_links = cfg["cloud"].get("allow_share_links", False)
+    verify = cfg["backup"].get("verify", True)
+    delivery = _ZipDelivery(telegram="failed" if tg_active else "not enabled")
+    reset_delivery = getattr(tg, "reset_delivery", None)
+    if tg_active and callable(reset_delivery):
+        reset_delivery()
+    link_remotes = set()
+    file_delivery = FileDelivery()
+    link_message = None
+    telegram_method = None
+
+    def cloud_progress(p, message):
+        if progress_cb:
+            progress_cb(95 + int(p * 4 / 100), message or "cloud upload")
+
+    while not _is_cancelled(cancel_event):
+        tg_needed = delivery.telegram == "failed"
+        future = None
+        if tg_needed and tg and direct and callable(getattr(tg, "queue_backup_file", None)):
+            try:
+                future = tg.queue_backup_file(archive_path, file_delivery)
+            except Exception as e:
+                log(tr("core.tg.send_failed", err=e), "ERROR")
+
+        pending = [remote for remote in remotes if not delivery.cloud.get(remote, (False,))[0]]
+        if pending:
+            if cloud_uploader.is_available():
+                try:
+                    results = cloud_uploader.upload_to_cloud(
+                        archive_path, _cloud_targets(cfg, pending), cloud_progress, verify=verify)
+                except Exception as e:
+                    log(f"Cloud delivery failed: {e}", "ERROR")
+                    results = []
+                outcomes = {remote: (ok, message) for remote, ok, message in results}
+                for remote in pending:
+                    delivery.cloud[remote] = outcomes.get(remote, (False, "no delivery result"))
+            else:
+                message = tr("core.scheduler.no_rclone")
+                log(message, "ERROR")
+                for remote in pending:
+                    delivery.cloud[remote] = (False, message)
+
+        delivered = [remote for remote, (ok, _) in delivery.cloud.items() if ok]
+        if allow_links and delivered and not _is_cancelled(cancel_event):
+            if stats.get("encrypted"):
+                new_remotes = [remote for remote in delivered if remote not in link_remotes]
+                if new_remotes:
+                    link_remotes.update(new_remotes)
+                    try:
+                        links = cloud_uploader.get_share_link(archive_path, _cloud_targets(cfg, new_remotes))
+                        delivery.links.update({remote: link for remote, link in (links or {}).items() if link})
+                    except Exception as e:
+                        log(f"Cloud share link creation failed: {e}", "WARN")
+            elif not delivery.notes:
+                delivery.notes.append(tr("core.scheduler.share_link_needs_encryption"))
+                log(delivery.notes[-1], "WARN")
+
+        if _is_cancelled(cancel_event):
+            if future is not None:
+                future.cancel()
+            break
+        if tg_needed and tg:
+            if telegram_method is None:
+                telegram_method = "link" if not direct and delivery.links else "file"
+                if telegram_method == "link":
+                    link_message = "\n".join(
+                        [f"Large file ({size_mb:.1f} MB) - download link:"]
+                        + [f"- {remote} {link}" for remote, link in delivery.links.items()])
+                elif not direct:
+                    tg.send_message(f"Uploading the file ({size_mb:.1f} MB) - it will arrive in a following message.")
+            delivery.telegram_link = telegram_method == "link"
+            delivery.telegram = _confirm_telegram(
+                tg, archive_path, link_message, file_delivery, future, direct,
+                verify_tg, tg_timeout, cancel_event)
+
+        if (all(ok for ok, _ in delivery.cloud.values()) and delivery.telegram != "failed"
+                or not retry_budget or not retry_budget.wait()):
+            break
+    return delivery
+
+
+def _confirm_telegram(tg, path, link_message, file_delivery, future, direct,
+                      verify, timeout, cancel_event):
+    try:
+        if link_message is not None:
+            queue = getattr(tg, "queue_backup_message", None)
+            if callable(queue):
+                future = queue(link_message)
+            else:
+                return "unverified" if tg.send_message(link_message) else "failed"
+        else:
+            queue = getattr(tg, "queue_backup_file", None)
+            if callable(queue):
+                if not direct:
+                    future = queue(path, file_delivery)
+                if future is not None and not verify:
+                    return "unverified"
+            else:
+                reset = getattr(tg, "reset_delivery", None)
+                if callable(reset):
+                    reset()
+                if not tg.send_file(path):
+                    return "failed"
+                wait = getattr(tg, "wait_delivery", None)
+                if not verify or not callable(wait):
+                    return "unverified"
+                delivered, failed = wait(timeout)
+                return "delivered" if delivered and not failed else "failed"
+        return _wait_for_delivery(future, timeout, cancel_event) if future is not None else "failed"
+    except Exception as e:
+        log(tr("core.tg.send_failed", err=e), "ERROR")
+        return "failed"
+
+
+def _zip_job(cfg, tg, kind_bot, started, progress_cb, cancel_event, retry_budget=None):
     """Return (status, report_text) — status: ok | partial | error | cancelled.
 
     "ok" requires every intended file to be captured, the archive to verify, and
     delivery to succeed on every configured destination. Anything less is
     "partial" and is never recorded as a successful backup.
     """
-    def _cancelled():
-        return cancel_event is not None and cancel_event.is_set()
-
     # 1) pressure — Under the lock so that two pressures do not overlap (Timestamp collision/Resources)
     try:
         with _backup_lock:
@@ -195,100 +379,29 @@ def _zip_job(cfg, tg, kind_bot, started, progress_cb, cancel_event):
     size = stats.get("size") or os.path.getsize(archive_path)
     count = stats.get("count", 0)
     size_mb = size / 1024 / 1024
-    verify = cfg["backup"].get("verify", True)
-    # Start "partial" if the engine already reported unreadable files.
-    partial = archive_status == "partial"
-    if stats.get("vss") == "partial":
-        # A requested snapshot failed, so some files were read live.
-        partial = True
+    capture_incomplete = archive_status == "partial" or stats.get("vss") == "partial"
+    backup_engine.mark_in_use(archive_path)
+    try:
+        delivery = _deliver_zip(archive_path, cfg, tg, stats, size_mb, progress_cb, cancel_event, retry_budget)
+    finally:
+        backup_engine.unmark_in_use(archive_path)
+    if _is_cancelled(cancel_event):
+        return "cancelled", "Backup cancelled by user."
 
-    # 2) Delivery to Telegram and to the cloud.
+    partial = (capture_incomplete or delivery.telegram in ("failed", "unverified")
+               or any(not ok for ok, _ in delivery.cloud.values()))
     tcfg = cfg["telegram"]
-    tg_file_queued = False
-    tg_submit_ok = False
-    tg_queued = 0
-    share_links = {}
-    direct_max = float(tcfg.get("direct_max_mb", 45))
-    tg_active = bool(tg and tg.is_configured() and tcfg.get("send_file", True))
-    if tg_active:
-        try:
-            if hasattr(tg, "reset_delivery"):
-                tg.reset_delivery()
-        except Exception:
-            pass
-    if tg_active and size_mb <= direct_max and not _cancelled():
-        tg_submit_ok = bool(tg.send_file(archive_path))
-        tg_file_queued = True
-        if tg_submit_ok:
-            tg_queued += 1
+    tg_active = delivery.telegram != "not enabled"
+    tg_delivered = int(delivery.telegram == "delivered")
+    tg_failed = int(delivery.telegram in ("failed", "unverified"))
+    cloud_results = [(remote, ok, message) for remote, (ok, message) in delivery.cloud.items()]
+    cloud_ok = [entry for entry in cloud_results if entry[1]]
+    cloud_fail = [entry for entry in cloud_results if not entry[1]]
+    cloud_configured = bool(cloud_results)
+    share_links = delivery.links
 
-    cloud_results, cloud_errors, notes = [], [], []
-    share_links = {}
-    cloud_configured = bool(cfg["cloud"].get("remotes"))
-    if cloud_configured:
-        def _cloud_cb(p, m):
-            if progress_cb:
-                progress_cb(95 + int(p * 4 / 100), m or "cloud upload")
-        if cloud_uploader.is_available():
-            cloud_results = cloud_uploader.upload_to_cloud(archive_path, cfg, _cloud_cb, verify=verify)
-        else:
-            cloud_errors.append(tr("core.scheduler.no_rclone"))
-            log(cloud_errors[-1], "ERROR")
-
-    cloud_ok = [r for r in cloud_results if r[1]]
-    cloud_fail = [r for r in cloud_results if not r[1]]
-    if cloud_fail or cloud_errors:
-        partial = True
-
-    # Create a share link for EVERY backup when opted in and the archive is
-    # encrypted. The link is reported and stored in the result.
-    if cloud_configured and cloud_ok and cloud_uploader.is_available():
-        allow_links = bool(cfg["cloud"].get("allow_share_links", False))
-        if allow_links and stats.get("encrypted"):
-            share_links = {r: l for r, l in
-                           (cloud_uploader.get_share_link(archive_path, cfg) or {}).items() if l}
-        elif allow_links and not stats.get("encrypted"):
-            # A skipped link is a note, not a failed backup.
-            notes.append(tr("core.scheduler.share_link_needs_encryption"))
-            log(notes[-1], "WARN")
-
-    # Large files without a link are sent as a file; small files were queued above.
-    if tg_active and not _cancelled() and not tg_file_queued:
-        if share_links:
-            lines = [f"Large file ({size_mb:.1f} MB) - download link:",
-                     *[f"- {remote} {link}" for remote, link in share_links.items()]]
-            if not tg.send_message("\n".join(lines)):
-                partial = True
-                share_links = {}
-        else:
-            tg.send_message(
-                f"Uploading the file ({size_mb:.1f} MB) - it will arrive in a following message.")
-            tg_submit_ok = bool(tg.send_file(archive_path))
-            if tg_submit_ok:
-                tg_queued += 1
-
-    if tg_active and not tg_submit_ok and not share_links:
-        partial = True
-
-    # 3) Verify that Telegram delivery actually completed (sending is async).
-    tg_delivered = tg_failed = 0
-    can_verify = hasattr(tg, "wait_delivery") and tcfg.get("verify_delivery", True)
-    if tg_active and tg_queued and not can_verify:
-        # Queued but not verified: never claim a full success.
-        partial = True
-    if tg_active and can_verify:
-        try:
-            tg_delivered, tg_failed = tg.wait_delivery(int(tcfg.get("delivery_timeout", 3600)))
-        except Exception:
-            tg_failed = 1
-        # Require every queued upload to be confirmed delivered.
-        if tg_queued and (tg_failed or tg_delivered < tg_queued):
-            partial = True
-
-    # 4) Honest report: each stage reported independently.
-    icon = "" if not partial else ""
     report_lines = [
-        f"{icon} New backup ({kind_bot})",
+        f"New backup ({kind_bot})",
         f"File: {name}",
         f"Size: {size_mb:.1f} MB | Files: {count}",
         f"Encryption: {'AES' if stats.get('encrypted') else 'none'}",
@@ -300,25 +413,18 @@ def _zip_job(cfg, tg, kind_bot, started, progress_cb, cancel_event):
         report_lines.append(f"Unreadable files: {stats.get('errors')}")
     report_lines.append("Archive test: "
                         + ("passed " if stats.get("verified") is True else "not verified"))
-    if not tg_active:
-        tg_line = "not enabled"
-    elif share_links:
+    tg_line = delivery.telegram
+    if delivery.telegram == "delivered" and delivery.telegram_link:
         tg_line = "download link sent"
-    elif tg_failed:
-        tg_line = "failed "
-    elif tg_queued and tg_delivered >= tg_queued:
-        tg_line = "delivered "
-    elif tg_queued:
+    elif delivery.telegram == "unverified":
         tg_line = "queued (unverified)"
-    else:
-        tg_line = "not sent"
     report_lines.append("Telegram: " + tg_line)
     report_lines.append(f"Cloud: {len(cloud_ok)} ok / {len(cloud_fail)} failed"
                         if cloud_configured else "Cloud: not enabled")
     if stats.get("sha256"):
         report_lines.append(f"#⃣ SHA-256: `{stats['sha256'][:16]}…`")
-    report_lines += [f"{e}" for e in cloud_errors]
-    report_lines += [f"Note: {n}" for n in notes]
+    report_lines += [f"{remote} {message}" for remote, _, message in cloud_fail]
+    report_lines += [f"Note: {note}" for note in delivery.notes]
     report_lines += [f"Link: {remote} {link}" for remote, link in share_links.items()]
     report = "\n".join(report_lines)
 
@@ -334,8 +440,6 @@ def _zip_job(cfg, tg, kind_bot, started, progress_cb, cancel_event):
                 log(cloud_msg)
             else:
                 tg.send_message(cloud_msg)
-    full_report = report
-
     summary = (f"Last backup: {name} | {size_mb:.1f} MB | {count} files | "
                f"{'partial' if partial else 'complete'} | {started.strftime('%Y-%m-%d %H:%M')}")
     if tg:
@@ -362,7 +466,7 @@ def _zip_job(cfg, tg, kind_bot, started, progress_cb, cancel_event):
         "links": share_links,
         "log_tail": [ln for ln in (read_recent_logs(8) or "").splitlines() if ln.strip()][-5:],
     })
-    return ("partial" if partial else "ok"), full_report
+    return ("partial" if partial else "ok"), report
 
 
 def _restic_job(cfg, tg, kind_bot, started, progress_cb, cancel_event):
@@ -387,6 +491,8 @@ def _restic_job(cfg, tg, kind_bot, started, progress_cb, cancel_event):
     ]
     if res.get("errors"):
         lines.append(f"Unreadable files: {len(res['errors'])}")
+    if res.get("missing"):
+        lines.append(f"Missing sources: {len(res['missing'])}")
     if res.get("verified") is True:
         lines.append("Repository check: passed ")
     elif res.get("verified") is False:
@@ -401,38 +507,63 @@ def _restic_job(cfg, tg, kind_bot, started, progress_cb, cancel_event):
     if status == "ok":
         final = "ok"
     elif status == "warn":
-        final = "partial"  # snapshot created but some files unreadable / check failed
+        final = "partial"
     else:
         final = "error"
     return final, report
 
 
+@contextmanager
+def _job_config(cfg, tg, cancel_event):
+    with ExitStack() as stack:
+        with CONFIG_LOCK:
+            cfg = config_snapshot(cfg)
+            stack.enter_context(cloud_uploader.use_config(cfg, cancel_event=cancel_event))
+        use_telegram_config = getattr(tg, "use_config", None)
+        if callable(use_telegram_config):
+            stack.enter_context(use_telegram_config(cfg))
+        yield cfg
+
+
 def run_full_backup(cfg, tg=None, manual=False, progress_cb=None, cancel_event=None):
+    if not _job_lock.acquire(blocking=False):
+        return "busy"
+    try:
+        with _job_config(cfg, tg, cancel_event) as snapshot:
+            return _run_backup_with_lease(snapshot, tg, manual, progress_cb, cancel_event)
+    finally:
+        _job_lock.release()
+
+
+def _run_backup_with_lease(cfg, tg, manual, progress_cb, cancel_event, retry_budget=None):
     # The updater and backup worker share a cross-process lease. Checking only
     # status.json leaves a race between the check and stopping the worker.
-    import contextlib
     import sys
     from pathlib import Path
     root = Path(backup_engine.TOOL_ROOT).parent
-    with contextlib.ExitStack() as stack:
+    with ExitStack() as stack:
         home = root / "control" / "updates"
         if home.is_dir():
-            if str(root) not in sys.path:sys.path.insert(0, str(root))
+            if str(root) not in sys.path:
+                sys.path.insert(0, str(root))
             from suite_update import update_lock, BusyError
             try:
                 stack.enter_context(update_lock(home / "activity.lock"))
             except BusyError:
                 log("Suite update is in progress; backup deferred.", "WARN")
                 return "busy"
-        return _run_full_backup_unlocked(cfg, tg, manual, progress_cb, cancel_event)
+        return _run_full_backup_unlocked(cfg, tg, manual, progress_cb, cancel_event, retry_budget)
 
 
-def _run_full_backup_unlocked(cfg, tg=None, manual=False, progress_cb=None, cancel_event=None):
+def _run_full_backup_unlocked(cfg, tg=None, manual=False, progress_cb=None, cancel_event=None,
+                              retry_budget=None):
     """Complete mission: pre-hook -> copy -> deliver -> verify -> Telegram -> post-hook -> ping.
 
     Returns a status string: "ok" | "partial" | "warn" | "error" | "cancelled".
     Only "ok" is recorded as a successful backup.
     """
+    if _is_cancelled(cancel_event):
+        return "cancelled"
     kind_log = tr("core.scheduler.kind_manual") if manual else tr("core.scheduler.kind_scheduled")
     kind_bot = "manual" if manual else "scheduled"
     log(tr("core.scheduler.job_start", kind=kind_log))
@@ -452,14 +583,14 @@ def _run_full_backup_unlocked(cfg, tg=None, manual=False, progress_cb=None, canc
         if cfg["backup"].get("engine", "zip") == "restic":
             status, report = _restic_job(cfg, tg, kind_bot, started, progress_cb, cancel_event)
         else:
-            status, report = _zip_job(cfg, tg, kind_bot, started, progress_cb, cancel_event)
+            status, report = _zip_job(cfg, tg, kind_bot, started, progress_cb, cancel_event, retry_budget)
     finally:
         run_hook(cfg, "post", status)
 
-    if status == "cancelled":
+    if status == "cancelled" or _is_cancelled(cancel_event):
         log(tr("core.scheduler.cancelled"), "WARN")
         if tg:
-            tg.send_message(report)
+            tg.send_message("Backup cancelled by user.")
         return "cancelled"
     if status == "error":
         if tg:
@@ -474,11 +605,17 @@ def _run_full_backup_unlocked(cfg, tg=None, manual=False, progress_cb=None, canc
                 backup_engine.cleanup_old_local(
                     cfg, log=log, current_name=os.path.basename(archive),
                     current_signature=backup_engine.LAST_STATS.get("signature"))
+                if backup_engine.LAST_STATS.get("verified") is True:
+                    for remote in dict.fromkeys(cloud_uploader._normalized_remotes(cfg)):
+                        if _is_cancelled(cancel_event):
+                            return "cancelled"
+                        cloud_uploader.apply_retention(remote, cfg, keep_name=os.path.basename(archive))
+        if _is_cancelled(cancel_event):
+            return "cancelled"
         record_successful_run(started, getattr(tg, "last_backup_info", "") if tg else "")
         monitor.ping(cfg, "", report)
     else:
-        # partial / warn: not a full success. Do not record it as successful and
-        # signal failure to the dead-man switch, but do not retry either.
+        # Partial captures and exhausted delivery retries do not reset last success.
         monitor.ping(cfg, "fail", report)
     log(tr("core.scheduler.job_end",
            result=tr("core.scheduler.result_ok") if status == "ok" else tr("core.scheduler.result_warn")))
@@ -493,37 +630,31 @@ def run_with_retries(cfg, tg=None, manual=False, progress_cb=None, cancel_event=
             tg.send_message("A backup is already running — this request was ignored.")
         return "busy"
     try:
-        scfg = cfg["schedule"]
-        attempts = 1 if manual else max(1, int(scfg.get("retry_count", 3)))
-        delay = max(1, int(scfg.get("retry_delay_minutes", 10))) * 60
+        with _job_config(cfg, tg, cancel_event) as snapshot:
+            scfg = snapshot["schedule"]
+            attempts = 1 if manual else max(1, int(scfg.get("retry_count", 3)))
+            delay = max(1, int(scfg.get("retry_delay_minutes", 10))) * 60
+            budget = _RetryBudget(attempts - 1, delay, cancel_event)
 
-        last = "error"
-        for attempt in range(1, attempts + 1):
-            if cancel_event is not None and cancel_event.is_set():
+            while not _is_cancelled(cancel_event):
+                try:
+                    status = _run_backup_with_lease(snapshot, tg, manual, progress_cb, cancel_event, budget)
+                except Exception as e:
+                    # An unexpected error may have occurred after the archive was published.
+                    log(tr("core.scheduler.attempt_error", n=budget.attempt, err=e), "ERROR")
+                    return "error"
+                if status != "error":
+                    return status
+                if not budget.wait():
+                    break
+
+            if _is_cancelled(cancel_event):
                 log(tr("core.scheduler.cancelled"), "WARN")
                 return "cancelled"
-            try:
-                status = run_full_backup(cfg, tg=tg, manual=manual,
-                                         progress_cb=progress_cb, cancel_event=cancel_event)
-            except Exception as e:
-                log(tr("core.scheduler.attempt_error", n=attempt, err=e), "ERROR")
-                status = "error"
-            last = status
-            # Only a hard "error" is retry-worthy; partial/ok/cancelled are final.
-            if status != "error":
-                return status
-            if attempt < attempts:
-                log(tr("core.scheduler.retry_wait", n=attempt + 1, minutes=delay // 60))
-                if cancel_event is not None:
-                    if cancel_event.wait(delay):
-                        return "cancelled"
-                else:
-                    time.sleep(delay)
-
-        log(tr("core.scheduler.all_failed"), "ERROR")
-        if tg and attempts > 1:
-            tg.send_message("Backup failed after all retry attempts — check the log on the VPS.")
-        return last
+            log(tr("core.scheduler.all_failed"), "ERROR")
+            if tg and attempts > 1:
+                tg.send_message("Backup failed after all retry attempts - check the log on the VPS.")
+            return "error"
     finally:
         _job_lock.release()
 

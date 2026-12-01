@@ -2,6 +2,7 @@ package io.github.mans230.rdpmonitor.data
 
 import io.github.mans230.rdpmonitor.core.model.*
 import kotlinx.serialization.json.*
+import kotlin.math.abs
 
 object SnapshotDecoder {
     private fun JsonObject.number(key: String) = (get(key) as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite)
@@ -65,6 +66,63 @@ object SnapshotDecoder {
         }
         return snapshot.copy(history = withGaps)
     }
+    private fun liveResources(root: JsonObject): List<ResourcePoint> {
+        val at = root.number("ts") ?: return emptyList()
+        val points = root.arrayAt("live_history").takeLast(301).mapNotNull { item ->
+            val row = item as? JsonObject ?: return@mapNotNull null
+            val age = at - (row.number("t") ?: return@mapNotNull null)
+            if (age !in 0.0..300.0) return@mapNotNull null
+            ResourcePoint(age.toInt(), row.number("c")?.takeIf { it in 0.0..100.0 },
+                row.number("r")?.takeIf { it in 0.0..100.0 })
+        }.distinctBy { it.secondsAgo }.sortedByDescending { it.secondsAgo }
+        val result = mutableListOf<ResourcePoint>()
+        points.forEach { point ->
+            if (result.lastOrNull()?.let { it.secondsAgo - point.secondsAgo > 10 } == true)
+                result.add(ResourcePoint(point.secondsAgo + 1, null, null))
+            result.add(point)
+        }
+        return result
+    }
+    private fun JsonObject.epochMillis(key: String) = number(key)
+        ?.takeIf { it > 0 && it <= 253_402_300_799 }?.times(1_000)?.toLong()
+
+    private fun networkTelemetry(input: JsonElement?): NetworkTelemetry? {
+        if (input == null || input == JsonNull) return null
+        val root = input as? JsonObject ?: return NetworkTelemetry(null, null, NetworkStatus.Unavailable, emptyList())
+        val sampledAt = root.epochMillis("sampled_at")
+        val asOf = root.epochMillis("as_of")?.takeIf { sampledAt == null || it >= sampledAt }
+        val status = when ((root["status"] as? JsonPrimitive)?.contentOrNull) {
+            "measured" -> NetworkStatus.Measured
+            "warming_up" -> NetworkStatus.WarmingUp
+            "stale" -> NetworkStatus.Stale
+            "sampling_gap" -> NetworkStatus.SamplingGap
+            "adapters_changed" -> NetworkStatus.AdaptersChanged
+            "counter_reset" -> NetworkStatus.CounterReset
+            "clock_changed" -> NetworkStatus.ClockChanged
+            else -> NetworkStatus.Unavailable
+        }
+        val points = mutableListOf<NetworkInterval>()
+        if (asOf != null && sampledAt != null) {
+            root.arrayAt("points").takeLast(300).mapNotNull { item ->
+                val row = item as? JsonObject ?: return@mapNotNull null
+                val start = row.epochMillis("start") ?: return@mapNotNull null
+                val end = row.epochMillis("t") ?: return@mapNotNull null
+                if (start < asOf - 300_000L || end <= start || end > sampledAt) return@mapNotNull null
+                val duration = row.number("seconds")?.takeIf { it > 0 && abs((end - start) / 1000.0 - it) <= 1.001 }
+                    ?: return@mapNotNull null
+                fun delta(key: String) = (row[key] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 }
+                val down = delta("down_bytes") ?: return@mapNotNull null
+                val up = delta("up_bytes") ?: return@mapNotNull null
+                NetworkInterval(start, end, duration, down, up).takeIf { it.downloadBps.isFinite() && it.uploadBps.isFinite() }
+            }.sortedBy { it.startAt }.forEach { point ->
+                if (point.startAt >= (points.lastOrNull()?.endAt ?: 0L)) points.add(point)
+            }
+        }
+        val telemetry = NetworkTelemetry(sampledAt, asOf, status, points)
+        return if (status == NetworkStatus.Measured && telemetry.current == null)
+            telemetry.copy(status = NetworkStatus.Unavailable) else telemetry
+    }
+
     fun decode(input: String): Snapshot {
         val root = Json.parseToJsonElement(input).jsonObject
         require(root["hostname"] is JsonPrimitive && root["cpu"] is JsonObject && root["ram"] is JsonObject) { "Server returned incomplete monitoring data." }
@@ -85,7 +143,8 @@ object SnapshotDecoder {
                 RemoteSession(text("user"), text("session"), text("id"), text("state"))
             },
             appGroups(root, cores),
-            root.count("proc_count")
+            root.count("proc_count"),
+            networkTelemetry(root["network"]), liveResources(root)
         )
     }
 }

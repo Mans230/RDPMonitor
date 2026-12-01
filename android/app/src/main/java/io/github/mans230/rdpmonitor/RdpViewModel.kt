@@ -627,7 +627,8 @@ class RdpViewModel internal constructor(application: Application, private val ap
         if (active && _state.value.connected && !_state.value.demo) refreshJob = viewModelScope.launch {
             while (isActive && _state.value.connected && !_state.value.demo) {
                 _state.value.selected?.let { refresh(it) }
-                delay(if (_state.value.destination == Destination.Activity && !_state.value.readingsStale) 2_000 else 5_000)
+                val livePage = _state.value.destination in setOf(Destination.Overview, Destination.Activity, Destination.Bandwidth)
+                delay(if (livePage && !_state.value.readingsStale) 2_000 else 5_000)
             }
         }
     }

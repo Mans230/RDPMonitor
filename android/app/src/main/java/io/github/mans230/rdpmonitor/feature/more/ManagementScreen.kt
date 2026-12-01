@@ -121,12 +121,11 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
     }
 }
 
-@Composable fun ManagementScreen(feature: Feature, state: AppState, model: RdpViewModel, onBack: () -> Unit, openBrowser: (String) -> Unit,
+@Composable fun ManagementScreen(feature: Feature, state: AppState, model: RdpViewModel, openBrowser: (String) -> Unit,
     onFeature: (Feature) -> Unit = {}) {
     val documents = ToolCatalog.documents(feature)
     LaunchedEffect(feature, state.selected?.id, state.demo) { if (documents.isNotEmpty()) model.loadDocuments(documents.map { it.second }) }
     val edit: (Tool, Map<String, String>) -> Unit = model::editTool
-    CossTextButton(onClick = onBack) { Text("Back to tools") }
     PageTitle(feature.title, feature.summary)
     if (state.demo) Notice("Demo mode. Server reads and changes are disabled.")
     else if (!state.connected) Notice("Session ended. Use Sign in again above to resume server tools.")
@@ -134,7 +133,6 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
         Notice("This session has monitoring access only. Reconnect and approve administration access to use server tools.")
         CossOutlinedButton(onClick = { model.reconnect(management = true) }) { Text("Approve administration for this server") }
     }
-    if (documents.isNotEmpty()) CossOutlinedButton(onClick = { model.loadDocuments(documents.map { it.second }) }, enabled = !state.demo && !state.documentLoading) { Text(if (state.documentLoading) "Refreshing…" else "Refresh section") }
     if (state.documentLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Signal)
     val controls = if (state.administration && state.connected && !state.demo && !state.actionBusy) edit else null
     fun document(path: String) = if (state.demo) DemoDocuments.at(path) else state.documents[path]

@@ -29,6 +29,9 @@ import os
 import time
 import asyncio
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 
 from logger_utils import log, read_recent_logs
 from i18n import tr
@@ -44,9 +47,17 @@ def _bar(percent):
     return "█" * filled + "░" * (PROGRESS_BAR_LEN - filled)
 
 
+@dataclass
+class FileDelivery:
+    parts: list[str] | None = None
+    sent: set[str] = field(default_factory=set)
+
+
 class TelegramManager:
     def __init__(self, cfg, job_runner=None, session_name="bot_session_pyro", temp_session=False):
         self.cfg = cfg
+        self._job_settings = ContextVar("telegram_job_settings", default=None)
+        self._connection = None
         self.job_runner = job_runner  # Full back-up function (Injected from main)
         self.session_name = session_name
         self.temp_session = temp_session  # Temporary connection to a window that does not have a bot — Cloud reports are written to the log only
@@ -72,17 +83,38 @@ class TelegramManager:
         self.delivery_success = 0
         self.delivery_failures = 0
 
-    # ---------- Setting ----------
+    @staticmethod
+    def _identity(settings):
+        return tuple(settings.get(key) for key in ("bot_token", "api_id", "api_hash", "chat_id"))
+
+    @contextmanager
+    def use_config(self, cfg):
+        token = self._job_settings.set(cfg.get("telegram", {}))
+        try:
+            yield
+        finally:
+            self._job_settings.reset(token)
+
+    def _settings(self):
+        pinned = self._job_settings.get()
+        return self.cfg.get("telegram", {}) if pinned is None else pinned
+
     def is_configured(self):
-        t = self.cfg.get("telegram", {})
-        if not t.get("bot_enabled", True):
-            # Retired: the unified monitor bot relays backup results instead.
-            return False
-        return bool(t.get("bot_token") and t.get("api_id") and t.get("api_hash") and t.get("chat_id"))
+        settings = self._settings()
+        return bool(settings.get("bot_enabled", True) and all(self._identity(settings)))
 
     def _chat(self):
-        chat = str(self.cfg["telegram"]["chat_id"]).strip()
+        chat = str(self._settings()["chat_id"]).strip()
         return int(chat) if chat.lstrip("-").isdigit() else chat
+
+    def _delivery_target(self):
+        client, connection = self.client, self._connection
+        if not (self._running and client and self.is_configured()):
+            return None
+        if connection is not None and (client is not connection[0]
+                                       or self._identity(self._settings()) != connection[1]):
+            return None
+        return client, self._chat()
 
     def wait_ready(self, timeout=60):
         """Waits for the bot to connect (So that startup messages are not lost)."""
@@ -171,6 +203,7 @@ class TelegramManager:
             workers=MAX_WORKERS,
             max_concurrent_transmissions=MAX_WORKERS,
         )
+        self._connection = (app, self._identity(t))
         self.client = app
         allowed_chat = str(t["chat_id"]).strip()
 
@@ -311,24 +344,32 @@ class TelegramManager:
 
     # ---------- Transmission (Called from any thread) ----------
     def _submit(self, coro):
-        if not self._running or not self.loop:
-            return False
-        fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        loop = self.loop
+        if not self._running or loop is None:
+            coro.close()
+            return None
+        try:
+            fut = asyncio.run_coroutine_threadsafe(coro, loop)
+        except RuntimeError:
+            coro.close()
+            return None
         with self._pending_lock:
             self._pending.add(fut)
 
         def _done(f):
             with self._pending_lock:
                 self._pending.discard(f)
+            if f.cancelled():
+                return
             try:
                 f.result()
-            except BaseException as e:
+            except Exception as e:
                 # Records any silent failure (Cancel due to tool lock / Connection interruption / Raising error)
                 log(tr("core.tg.task_failed", err=f"{type(e).__name__}: {e}"), "ERROR")
         fut.add_done_callback(_done)
-        return True
+        return fut
 
-    def wait_pending_uploads(self, timeout=1800):
+    def wait_pending_uploads(self, timeout=1800, cancel_event=None):
         """Waiting for all pending Telegram tasks to complete (Messages and uploads) Before going out.
 
         For the interface/Status --now: Call it before exiting the program so that it does not exit before the file arrives.
@@ -343,36 +384,45 @@ class TelegramManager:
             if time.time() >= deadline:
                 log(tr("core.tg.wait_timeout"), "WARN")
                 return False
-            time.sleep(0.5)
+            if cancel_event is None:
+                time.sleep(0.5)
+            elif cancel_event.wait(0.5):
+                return False
 
     def send_message(self, text):
-        """Send a text message to the customer."""
-        if not self.cfg.get("telegram", {}).get("bot_enabled", True):
-            return False  # retired: the unified monitor bot relays instead
-        if not self.is_configured() or not self._running:
-            log(tr("core.tg.not_ready_msg"), "WARN")
-            return False
-        return self._submit(self._send_message_async(text))
+        """Return whether the ordinary report was queued."""
+        return self.queue_backup_message(text) is not None
 
-    async def _send_message_async(self, text):
+    def queue_backup_message(self, text):
+        target = self._delivery_target()
+        if target is None:
+            log(tr("core.tg.not_ready_msg"), "WARN")
+            return None
+        return self._submit(self._send_message_async(text, target))
+
+    async def _send_message_async(self, text, target):
+        client, chat = target
         try:
-            await self.client.send_message(self._chat(), text)
+            await client.send_message(chat, text)
+            return True
         except Exception as e:
             log(tr("core.tg.msg_failed", err=e), "ERROR")
+            return False
 
     # ---------- Live status message ----------
-    async def _live_status(self, text, force=False, slot=""):
+    async def _live_status(self, text, force=False, slot="", target=None):
         """Create or update a status message in place, keyed by slot.
         Limited to 5 Seconds between adjustments so as not to violate the limits of causes."""
         try:
+            client, chat = target if target is not None else (self.client, self._chat())
             now = time.time()
             if not force and now - self._live_last.get(slot, 0) < 5:
                 return
             msg_id = self._live_msgs.get(slot)
             if msg_id:
-                await self.client.edit_message_text(self._chat(), msg_id, text)
+                await client.edit_message_text(chat, msg_id, text)
             else:
-                m = await self.client.send_message(self._chat(), text)
+                m = await client.send_message(chat, text)
                 self._live_msgs[slot] = m.id
             self._live_last[slot] = now
         except Exception as e:
@@ -382,31 +432,40 @@ class TelegramManager:
             # The message has been deleted or the modification has been rejected — Start a new message at the next opportunity
             self._live_msgs.pop(slot, None)
 
-    async def _finish_live_status(self, text, slot=""):
+    async def _finish_live_status(self, text, slot="", target=None):
         """Close the live status message for a slot with a final status."""
         try:
+            client, chat = target if target is not None else (self.client, self._chat())
             msg_id = self._live_msgs.get(slot)
             if msg_id:
-                await self.client.edit_message_text(self._chat(), msg_id, text)
+                await client.edit_message_text(chat, msg_id, text)
         except Exception:
             pass
         self._live_msgs.pop(slot, None)
 
     def send_file(self, path):
-        """Send file (It splits automatically only if it is greater than 2 Giga)."""
-        if not self.cfg.get("telegram", {}).get("bot_enabled", True):
-            return False  # retired: the unified monitor bot relays instead
-        if not self.is_configured() or not self._running:
-            log(tr("core.tg.not_ready_file"), "WARN")
-            return False
-        return self._submit(self.send_file_async(path))
+        """Return whether the file upload was queued."""
+        return self.queue_backup_file(path) is not None
 
-    async def send_file_async(self, path):
+    def queue_backup_file(self, path, delivery=None):
+        target = self._delivery_target()
+        if target is None:
+            log(tr("core.tg.not_ready_file"), "WARN")
+            return None
+        return self._submit(self.send_file_async(path, target=target, delivery=delivery))
+
+    async def send_file_async(self, path, target=None, delivery=None):
         import backup_engine
-        backup_engine.mark_in_use(path)  # Protect the file from deletion while uploading
+        target = target if target is not None else self._delivery_target()
+        if target is None:
+            return False
+        client, chat = target
+        if delivery is None:
+            delivery = FileDelivery()
+        split_cancel = threading.Event()
+        backup_engine.mark_in_use(path)
         self.active_uploads += 1
         try:
-            chat = self._chat()
             size = os.path.getsize(path)
             size_mb = size / 1024 / 1024
             name = os.path.basename(path)
@@ -425,22 +484,27 @@ class TelegramManager:
                         # callback Works in thread pyrogram — Pass the edit to the bot loop
                         asyncio.run_coroutine_threadsafe(
                             self._live_status(f"Splitting {name}... {pct}% {_bar(pct)}",
-                                              slot=path), self.loop)
+                                              slot=path, target=target), self.loop)
                 except Exception:
                     pass  # Display problems never cancel copies
 
             _split_progress._last_live = 0
-            await self._live_status(f"Preparing {name} ({size_mb:.1f} MB)...", force=True, slot=path)
+            await self._live_status(f"Preparing {name} ({size_mb:.1f} MB)...", force=True, slot=path, target=target)
             # Run the blocking split in a worker thread so the bot loop stays
             # responsive; the progress callback hops back with run_coroutine_threadsafe.
-            parts = await asyncio.to_thread(
-                backup_engine.split_file, path, progress_cb=_split_progress)
+            if delivery.parts is None:
+                delivery.parts = await asyncio.to_thread(
+                    backup_engine.split_file, path, progress_cb=_split_progress, cancel_event=split_cancel)
+            parts = delivery.parts
             if not parts:
+                delivery.parts = None
                 log(tr("core.tg.split_aborted"), "WARN")
-                await self._finish_live_status(f"Splitting {name} aborted.", slot=path)
-                return
+                await self._finish_live_status(f"Splitting {name} aborted.", slot=path, target=target)
+                return False
 
             for i, part in enumerate(parts, 1):
+                if part in delivery.sent:
+                    continue
                 pmb = os.path.getsize(part) / 1024 / 1024
                 caption = f"{os.path.basename(part)} ({pmb:.1f} MB)"
                 if len(parts) > 1:
@@ -461,31 +525,35 @@ class TelegramManager:
                             asyncio.run_coroutine_threadsafe(
                                 self._live_status(
                                     f"Uploading {_pname} ({pmb:.1f} MB)\n"
-                                    f"{pct}% {_bar(pct)}", slot=path), self.loop)
+                                    f"{pct}% {_bar(pct)}", slot=path, target=target), self.loop)
                     except Exception:
                         pass
 
                 _progress._last_live = 0
                 log(tr("core.tg.sending", name=os.path.basename(part),
                        size_mb=f"{pmb:.1f}", workers=MAX_WORKERS))
-                await self.client.send_document(chat, part, caption=caption, progress=_progress)
+                await client.send_document(chat, part, caption=caption, progress=_progress)
+                delivery.sent.add(part)
                 log(tr("core.tg.uploaded", name=os.path.basename(part), size_mb=f"{pmb:.1f}"))
 
             if len(parts) > 1:
-                await self.client.send_message(
+                await client.send_message(
                     chat,
                     "The file is larger than 2 GB, so it was split into parts. "
                     "To merge them on Windows, run in CMD:\n"
                     f"`copy /b {name}.part* {name}`")
             backup_engine.cleanup_parts(path)
-            await self._finish_live_status(f"{name} ({size_mb:.1f} MB) delivered to Telegram.", slot=path)
+            await self._finish_live_status(f"{name} ({size_mb:.1f} MB) delivered to Telegram.", slot=path, target=target)
             self.delivery_success += 1
             log(tr("core.tg.send_ok"))
+            return True
         except Exception as e:
             self.delivery_failures += 1
-            await self._finish_live_status(f"Sending {os.path.basename(path)} failed: {e}", slot=path)
+            await self._finish_live_status(f"Sending {os.path.basename(path)} failed: {e}", slot=path, target=target)
             log(tr("core.tg.send_failed", err=e), "ERROR")
+            return False
         finally:
+            split_cancel.set()
             self.active_uploads -= 1
             backup_engine.unmark_in_use(path)
 

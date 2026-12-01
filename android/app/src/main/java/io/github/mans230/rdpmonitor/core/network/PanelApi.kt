@@ -285,9 +285,13 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
                 "$key=${URLEncoder.encode(value, "UTF-8")}"
             }
 
+        /** A denied monitoring grant is told what it is missing instead of receiving a bare refusal. */
         private fun transferError(status: Int) = when (status) {
+            in 300..399 -> DataResult.SignInRequired
             401 -> DataResult.SignInRequired
-            403 -> DataResult.Failed("This connection does not have permission for that file operation.")
+            403 -> DataResult.Failed(if (session()?.scope == "monitoring:read")
+                "This monitoring connection does not have permission for that file operation. Approve administration access on Windows to use file transfers."
+                else "This server did not allow that file operation for this connection.")
             404, 501 -> DataResult.PairingUnavailable
             409 -> DataResult.Failed("The file or transfer changed. Refresh its status and try again.")
             412, 416 -> DataResult.Failed("The server file changed. Refresh the folder and start a fresh download.")
@@ -298,8 +302,16 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         private suspend fun <T> json(path: String, body: JsonObject? = null, parse: (JsonObject) -> T): DataResult<T> = safe {
             val active = session() ?: return@safe DataResult.SignInRequired
             val reply = request(profile.origin, path, body, active)
-            if (reply.status in 200..201) DataResult.Ready(parse(Json.parseToJsonElement(reply.body).jsonObject))
-            else transferError(reply.status)
+            if (reply.status !in 200..201) return@safe transferError(reply.status)
+            // A success this client cannot read means the address is not serving the transfer API at all.
+            val data = runCatching { Json.parseToJsonElement(reply.body).jsonObject }.getOrNull()
+                ?: return@safe DataResult.PairingUnavailable
+            try {
+                DataResult.Ready(parse(data))
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                DataResult.PairingUnavailable
+            }
         }
 
         suspend fun limits(): DataResult<TransferLimits> = json(url("roots")) { data ->
@@ -367,7 +379,8 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
                 val expected = entry.size ?: error("No file size.")
                 val tag = knownTag?.also { require(it.matches(tagPattern)) }
                 val offset = partial.length()
-                require(offset in 0..expected && (offset == 0L || tag != null))
+                if (offset !in 0..expected || (offset > 0 && tag == null))
+                    return@safe DataResult.Failed("This partial download cannot be resumed. Refresh the folder and start a fresh download.")
                 val active = session() ?: return@safe DataResult.SignInRequired
                 if (offset > 0 && offset == expected) return@safe DataResult.Ready(Unit)
                 val request = builder(profile.origin, url("download", "root" to root, "path" to entry.path), active)

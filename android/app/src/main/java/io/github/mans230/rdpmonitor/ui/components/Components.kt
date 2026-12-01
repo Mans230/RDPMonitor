@@ -45,9 +45,12 @@ fun rate(value: Double?) = value?.let { String.format(Locale.US, "%.1f Mbps", it
             style = ReadingStyle.copy(fontSize = 16.sp), color = if (value == "—") Muted else MaterialTheme.colorScheme.onSurface)
     }
 }
+/** Page-level vertical rhythm shared by every route so pages do not stack their own gaps. */
+val PageStackGap = 12.dp
+
 @Composable fun PageTitle(title: String, detail: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, Modifier.testTag("page-title-$title"), style = MaterialTheme.typography.titleLarge.copy(fontSize = 27.sp, lineHeight = 32.sp, letterSpacing = (-.9).sp))
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, Modifier.testTag("page-title-$title"), style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 27.sp, letterSpacing = (-.5).sp))
         if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Muted)
     }
 }
@@ -61,10 +64,23 @@ fun rate(value: Double?) = value?.let { String.format(Locale.US, "%.1f Mbps", it
     Icon(CossIcons.Server, "RDPMonitor server", Modifier.size(20.dp), tint = Signal)
 }
 
+/** Compact age text for a chart axis. A window is never labelled with time that was not sampled. */
+fun axisAgeLabel(seconds: Int): String = when {
+    seconds <= 0 -> "Now"
+    seconds < 60 -> "$seconds s ago"
+    seconds < 3_600 -> if (seconds % 60 == 0) "${seconds / 60} min ago" else String.format(Locale.US, "%.1f min ago", seconds / 60.0)
+    seconds <= 86_400 -> if (seconds % 3_600 == 0) "${seconds / 3_600} hr ago" else String.format(Locale.US, "%.1f hr ago", seconds / 3_600.0)
+    else -> "${seconds / 86_400} d ago"
+}
+
+/** Three axis labels for one chart window: the full window, its midpoint and now. */
+fun chartAxisLabels(seconds: Int): List<String> =
+    listOf(axisAgeLabel(seconds), axisAgeLabel(seconds / 2).removeSuffix(" ago"), "Now")
+
 @Composable fun ResourceChart(points: List<ResourcePoint>, cpuOnly: Boolean = false, seriesName: String = "CPU",
     day: Boolean = false, maxReading: Double = 100.0,
-    label: (Double) -> String = { "${it.toInt()}%" }, wideScale: Boolean = false) {
-    val timeRange = if (day) 86_400 else 1_800
+    label: (Double) -> String = { "${it.toInt()}%" }, wideScale: Boolean = false, timeRangeSeconds: Int? = null) {
+    val timeRange = timeRangeSeconds ?: if (day) 86_400 else 1_800
     val visible = remember(points, timeRange) { points.filter { it.secondsAgo in 0..timeRange } }
     val ink = Signal; val muted = Muted; val rule = Rule
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -93,8 +109,7 @@ fun rate(value: Double?) = value?.let { String.format(Locale.US, "%.1f Mbps", it
                 line(ink) { it.cpu }; if (!cpuOnly) line(muted) { it.ram }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                val labels = if (day) listOf("24 hr ago", "12 hr", "Now") else listOf("30 min ago", "15 min", "Now")
-                labels.forEach { Text(it, color = Muted, fontSize = 11.sp) }
+                chartAxisLabels(timeRange).forEach { Text(it, color = Muted, fontSize = 11.sp) }
             }
         }
     }

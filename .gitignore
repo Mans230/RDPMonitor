@@ -23,6 +23,7 @@ screenshots/
 # Runtime data
 audit.json
 blocked.json
+auto_bans.json
 history.json
 traffic.json
 alert_queue.json

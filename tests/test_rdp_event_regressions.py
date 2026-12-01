@@ -5,6 +5,8 @@ import datetime
 import json
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 import time
 import unittest
 from unittest import mock
@@ -12,6 +14,7 @@ from unittest import mock
 import rdp_monitor as rm
 
 ORIGINAL_SAVE_BLOCKED = rm.save_blocked
+ORIGINAL_LOAD_BLOCKED = rm.load_blocked
 
 
 def result(text="", code=0):
@@ -22,6 +25,10 @@ class RdpEventRegressions(unittest.TestCase):
     def setUp(self):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
+        runtime = tempfile.TemporaryDirectory()
+        self.addCleanup(runtime.cleanup)
+        self.stack.enter_context(mock.patch.object(rm, "AUTO_BANS_FILE", runtime.name + "/auto_bans.json"))
+        self.stack.enter_context(mock.patch.object(rm, "BLOCKED_FILE", runtime.name + "/blocked.json"))
         cfg = copy.deepcopy(rm.DEFAULT_CONFIG)
         cfg.update(failed_login_block=False, subnetblock=False, lockdown=False,
                    failed_login_window=15, rdp_allowed_ips=["198.51.100.10"])
@@ -40,6 +47,104 @@ class RdpEventRegressions(unittest.TestCase):
     def row(self, ip="203.0.113.23", user="guest", age=0, record=None):
         text = f"{user}|{ip}|{self.stamp(age)}"
         return text + (f"|{record}" if record is not None else "") + "\n"
+
+    def test_bad_blocked_file_preserves_known_state_and_does_not_stop_detection(self):
+        ip = "203.0.113.23"
+        rm._blocked[ip] = 100.0
+        rm._save_auto_bans({ip: {"blocked_at": 100.0, "expires_at": 160.0}})
+        for data in [[], None, {ip: None}, {ip: True}]:
+            with self.subTest(data=data):
+                Path(rm.BLOCKED_FILE).write_text(json.dumps(data), encoding="utf-8")
+                with mock.patch.object(rm, "load_blocked", ORIGINAL_LOAD_BLOCKED), \
+                        mock.patch.object(rm, "_check_start", return_value=True), \
+                        mock.patch.object(rm, "_check_end"), \
+                        mock.patch.object(rm, "_check_failed_logons_impl") as scanner:
+                    rm.check_failed_logons()
+                scanner.assert_called_once()
+                self.assertEqual(rm._blocked, {ip: 100.0})
+
+    def test_unexpected_expiry_error_does_not_stop_detection(self):
+        with mock.patch.object(rm, "expire_auto_bans", side_effect=RuntimeError("fixture")), \
+                mock.patch.object(rm, "_check_start", return_value=True), \
+                mock.patch.object(rm, "_check_end"), \
+                mock.patch.object(rm, "_check_failed_logons_impl") as scanner:
+            rm.check_failed_logons()
+        scanner.assert_called_once()
+
+    def test_new_automatic_ban_persists_its_duration(self):
+        ip = "203.0.113.23"
+        rm.config["failed_login_ban_minutes"] = 2
+        with mock.patch.object(rm.time, "time", return_value=100.0):
+            self.assertEqual(rm.block_ip(ip, automatic=True), (True, "added"))
+        self.assertEqual(rm._auto_bans()[ip], {"blocked_at": 100.0, "expires_at": 220.0})
+
+    def test_expiry_survives_a_restart_and_reloads_the_matching_block(self):
+        ip = "203.0.113.23"
+        Path(rm.BLOCKED_FILE).write_text(json.dumps({ip: 100.0}), encoding="utf-8")
+        rm._save_auto_bans({ip: {"blocked_at": 100.0, "expires_at": 160.0}})
+        rm._blocked.clear()
+        with mock.patch.object(rm, "load_blocked", ORIGINAL_LOAD_BLOCKED), \
+                mock.patch.object(rm, "save_blocked", ORIGINAL_SAVE_BLOCKED), \
+                mock.patch.object(rm, "_firewall_rule_count", return_value=0):
+            rm.expire_auto_bans(161.0)
+        self.assertEqual(json.loads(Path(rm.BLOCKED_FILE).read_text()), {})
+        self.assertEqual(rm._auto_bans(), {})
+
+    def test_bad_tracking_cannot_turn_an_existing_unknown_rule_into_a_timed_ban(self):
+        Path(rm.BLOCKED_FILE).write_text("null", encoding="utf-8")
+        with mock.patch.object(rm, "load_blocked", ORIGINAL_LOAD_BLOCKED):
+            self.assertFalse(rm.block_ip("203.0.113.23", automatic=True)[0])
+        self.netsh.assert_not_called()
+
+    def test_expired_automatic_ban_removes_only_its_original_block(self):
+        ip = "203.0.113.23"
+        rm._blocked[ip] = 100.0
+        rm._failed_logins[ip] = {"times": [100.0]}
+        rm._save_auto_bans({ip: {"blocked_at": 100.0, "expires_at": 160.0}})
+        with mock.patch.object(rm, "_firewall_rule_count", return_value=0):
+            rm.expire_auto_bans(161.0)
+        self.assertNotIn(ip, rm._blocked)
+        self.assertNotIn(ip, rm._failed_logins)
+        self.assertEqual(rm._auto_bans(), {})
+        self.assertTrue(any("delete" in call.args[0] for call in self.netsh.call_args_list))
+
+    def test_manual_block_takes_ownership_and_cancels_automatic_expiry(self):
+        ip = "203.0.113.23"
+        rm._blocked[ip] = 100.0
+        rm._save_auto_bans({ip: {"blocked_at": 100.0, "expires_at": 160.0}})
+        with mock.patch.object(rm, "_firewall_rule_count", return_value=1):
+            self.assertTrue(rm.block_ip(ip)[0])
+        rm.expire_auto_bans(1000.0)
+        self.assertIn(ip, rm._blocked)
+        self.assertEqual(rm._auto_bans(), {})
+        self.netsh.assert_not_called()
+
+    def test_stale_expiry_cannot_remove_a_replacement_block(self):
+        ip = "203.0.113.23"
+        rm._blocked[ip] = 150.0
+        rm._save_auto_bans({ip: {"blocked_at": 100.0, "expires_at": 160.0}})
+        rm.expire_auto_bans(1000.0)
+        self.assertEqual(rm._blocked[ip], 150.0)
+        self.assertEqual(rm._auto_bans(), {})
+        self.netsh.assert_not_called()
+
+    def test_expiry_keeps_tracking_when_firewall_deletion_fails(self):
+        ip = "203.0.113.23"
+        rm._blocked[ip] = 100.0
+        rm._save_auto_bans({ip: {"blocked_at": 100.0, "expires_at": 160.0}})
+        with mock.patch.object(rm, "_firewall_rule_count", return_value=1):
+            rm.expire_auto_bans(1000.0)
+        self.assertIn(ip, rm._blocked)
+        self.assertIn(ip, rm._auto_bans())
+
+    def test_invalid_or_future_expiry_never_unblocks(self):
+        ip = "203.0.113.23"
+        rm._blocked[ip] = 100.0
+        for expiry in [float("nan"), "160", True, 99.0, 1000.0]:
+            rm._save_auto_bans({ip: {"blocked_at": 100.0, "expires_at": expiry}})
+            rm.expire_auto_bans(161.0)
+        self.assertIn(ip, rm._blocked)
+        self.netsh.assert_not_called()
 
     def test_disabled_subnet_option_never_escalates_existing_ip_block(self):
         rm._blocked["203.0.113.23"] = time.time()
@@ -148,7 +253,7 @@ class RdpEventRegressions(unittest.TestCase):
             block.assert_not_called()
             self.native.return_value = result(self.row(record=1)+self.row(record=2))
             rm._check_failed_logons_impl()
-            block.assert_called_once_with("203.0.113.23")
+            block.assert_called_once_with("203.0.113.23", automatic=True)
             rm._check_failed_logons_impl()
             block.assert_called_once()
 

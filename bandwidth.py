@@ -2,7 +2,10 @@
 import math
 import copy
 import os
+import time
+from collections import deque
 from datetime import datetime, timedelta
+from threading import Lock
 
 
 def boot_identity():
@@ -148,3 +151,83 @@ def adapter_rates(previous, current, seconds):
                         "down": None if reset else (cur["bytes_recv"] - old["bytes_recv"]) / seconds,
                         "reset": reset}
     return result
+
+
+class NetworkHistory:
+    """Recent whole-host counter deltas, independent of the persistent billing ledger."""
+
+    def __init__(self, retention_seconds=300, max_points=300, max_sample_gap=8):
+        self._points = deque(maxlen=max_points)
+        self._retention = retention_seconds
+        self._max_sample_gap = max_sample_gap
+        self._lock = Lock()
+        self._previous = None
+        self._sampled_at = None
+        self._monotonic_at = None
+        self._status = "warming_up"
+
+    def observe(self, counters, *, sampled_at=None, monotonic_at=None):
+        """Record one counter read, or pass None when the existing sampler fails."""
+        sampled_at = time.time() if sampled_at is None else sampled_at
+        monotonic_at = time.monotonic() if monotonic_at is None else monotonic_at
+        try:
+            current = {name: (row["bytes_sent"], row["bytes_recv"]) for name, row in (counters or {}).items()}
+        except (AttributeError, KeyError, TypeError):
+            current = {}
+        if any(type(value) is not int or value < 0 for pair in current.values() for value in pair):
+            current = {}
+        with self._lock:
+            previous = self._previous
+            start = self._sampled_at
+            elapsed = monotonic_at - self._monotonic_at if start is not None else None
+            self._previous = current
+            self._sampled_at = sampled_at
+            self._monotonic_at = monotonic_at
+
+            if start is not None and sampled_at <= start:
+                self._points.clear()
+            self._prune(sampled_at)
+
+            if not current:
+                self._status = "unavailable"
+            elif elapsed is None:
+                self._status = "warming_up"
+            elif elapsed <= 0 or sampled_at <= start or abs(sampled_at - start - elapsed) > 1:
+                self._status = "clock_changed"
+            elif not previous:
+                self._status = "warming_up"
+            elif elapsed > self._max_sample_gap:
+                self._status = "sampling_gap"
+            elif current.keys() != previous.keys():
+                self._status = "adapters_changed"
+            else:
+                deltas = [(sent - previous[name][0], recv - previous[name][1])
+                          for name, (sent, recv) in current.items()]
+                if any(sent < 0 or recv < 0 for sent, recv in deltas):
+                    self._status = "counter_reset"
+                else:
+                    self._status = "measured"
+                    self._points.append({"start": start, "t": sampled_at, "seconds": elapsed,
+                                         "down_bytes": sum(recv for _, recv in deltas),
+                                         "up_bytes": sum(sent for sent, _ in deltas)})
+
+    def _prune(self, as_of):
+        cutoff = as_of - self._retention
+        while self._points and self._points[0]["start"] < cutoff:
+            self._points.popleft()
+
+    def snapshot(self, *, now=None, monotonic_now=None):
+        """Return a JSON-ready copy, aging the chart even if the sampler stops."""
+        with self._lock:
+            now = time.time() if now is None else now
+            monotonic_now = time.monotonic() if monotonic_now is None else monotonic_now
+            as_of = self._sampled_at if self._sampled_at is not None else now
+            status = self._status
+            if self._monotonic_at is not None:
+                age = monotonic_now - self._monotonic_at
+                if age > self._max_sample_gap:
+                    status = "stale"
+                    as_of += age
+            self._prune(as_of)
+            return {"sampled_at": self._sampled_at, "as_of": as_of, "status": status,
+                    "points": [dict(point) for point in self._points]}

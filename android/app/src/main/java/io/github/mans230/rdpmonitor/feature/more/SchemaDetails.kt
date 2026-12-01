@@ -17,7 +17,7 @@ fun schemaCards(feature: Feature, path: String, data: JsonElement): List<DetailC
             field("Configured TCP port", root.count("port")?.toString()), field("RDP allowlist", yesNo(root.flag("allow_active"))),
             field("Blocked addresses", root.count("blocked_count")?.toString()), field("Lockdown mode", yesNo(root.flag("lockdown"))),
             field("Panic protection", yesNo(root.flag("panic"))), field("Configured allowed addresses", strings(root, "allowed_ips")?.let { if (it.isEmpty()) "None configured" else it.joinToString("\n") })),
-            "These are reported policy settings, not proof that RDP is reachable externally."))
+            "These are reported policy settings, not proof that RDP is reachable externally.")) + listOfNotNull(failedLoginCard(root))
         "/api/users" -> collection("Local accounts", "Accounts", rows()) { row -> DetailCard(shown(row.text("name")), listOf(
             field("Account sign-in", yesNo(row.flag("enabled"))), field("Last sign-in reported by Windows", windowsLogon(row["last"]))), "Windows account sign-in, separate from the current app session.") }
         "/api/stats" -> sessions(root["sessions"].rows())

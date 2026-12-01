@@ -1,7 +1,6 @@
 ﻿package io.github.mans230.rdpmonitor.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.core.animateFloatAsState
@@ -12,8 +11,6 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.background
@@ -24,7 +21,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +87,19 @@ import io.github.mans230.rdpmonitor.ui.theme.*
         if (isOverview && !state.demo && state.administration && state.connected)
             model.loadDocuments(listOf("/api/backup", "/api/sysinfo"))
     }
+    val status = serverStatus(state.demo, state.connected, state.readingsStale, samplesPaused)
+    val caption = serverCaption(status, if (LocalDensity.current.fontScale >= 1.5f) null else snapshot?.capturedAt)
+    val sectionPaths = if (state.demo) emptyList() else sectionDocumentPaths(selected, state.destination, state.administration)
+    val refreshAll: () -> Unit = {
+        model.refresh()
+        if (sectionPaths.isNotEmpty()) model.loadDocuments(sectionPaths)
+    }
+    val backAction: (() -> Unit)? = when {
+        workspaceContent != null -> { { workspaceBack?.invoke() ?: onNavigate() } }
+        back == RootBack.Tools -> { { detail = null } }
+        back == RootBack.Overview -> { { model.destination(Destination.Overview) } }
+        else -> null
+    }
     Scaffold(containerColor = Color.Transparent, contentColor = Signal, bottomBar = {
         Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).testTag("section-navigation"), contentAlignment = Alignment.Center) {
             FunctionDock(if (workspaceContent != null) null else selected, if (workspaceContent != null) Destination.More else state.destination,
@@ -101,66 +111,39 @@ import io.github.mans230.rdpmonitor.ui.theme.*
         BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
             val scrollingInk by animateFloatAsState(if (scroll.isScrollInProgress && LocalMotionEnabled.current) .32f else 0f, if (LocalMotionEnabled.current) tween(140) else snap(), label = "Scroll edge")
             val edgeInk = Signal
-            val showSampleBadge = state.demo && maxWidth >= 365.dp
             val edge = if (maxWidth < 351.dp) 16.dp else 24.dp
             LazyColumn(Modifier.align(Alignment.TopCenter).widthIn(max = 1104.dp).fillMaxHeight().testTag("app-content").drawWithContent {
                     drawContent()
                     if (scroll.canScrollBackward) drawRect(edgeInk.copy(alpha = scrollingInk), size = Size(size.width, 1.dp.toPx()))
                 }, state = scroll,
-                contentPadding = PaddingValues(start = edge, end = edge, top = 12.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                contentPadding = PaddingValues(start = edge, end = edge, top = 10.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(PageStackGap)) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("RDPMonitor", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (showSampleBadge) Text("Sample workspace", Modifier.padding(end = 4.dp),
-                            color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val toggleTheme = LocalToggleAppearance.current
-                        val darkAppearance = LocalDarkAppearance.current
-                        Surface(shape = RoundedCornerShape(6.dp), color = Tray, border = BorderStroke(1.dp, Rule)) {
-                            MotionIconButton(onClick = toggleTheme) { Icon(if (darkAppearance) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, "Toggle theme") }
-                        }
-                        Surface(shape = RoundedCornerShape(6.dp), color = Tray, border = BorderStroke(1.dp, Rule)) {
-                            MotionIconButton(onClick = appearance) { Icon(Icons.Outlined.Tune, "Appearance") }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ServerStrip(state.selected?.name ?: snapshot?.host ?: "No server connected",
-                            when {
-                                state.demo -> "Sample data"
-                                state.connected && state.readingsStale -> "Stale"
-                                samplesPaused -> "Readings paused"
-                                state.connected -> "Connected"
-                                else -> "Disconnected"
-                            }, Modifier.weight(1f), enabled = !state.busy && !state.actionBusy) { detail = null; connections() }
-                        if (workspaceContent != null) LocalAppAccount.current?.let { account ->
-                            MotionIconButton(onClick = account, enabled = !state.busy && !state.actionBusy) {
-                                Icon(Icons.Outlined.AccountCircle, "Account")
-                            }
-                        }
-                        if (!state.demo) MotionIconButton(onClick = {
-                            model.refresh()
-                            if (isOverview && state.administration) model.loadDocuments(listOf("/api/backup", "/api/sysinfo"))
-                        }, enabled = state.connected) { Icon(Icons.Outlined.Refresh, "Refresh readings") }
-                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ShellTopBar(
+                            name = if (workspaceContent != null) null else state.selected?.name ?: snapshot?.host ?: "No server connected",
+                            status = status, caption = caption,
+                            onServers = { detail = null; connections() }, serverEnabled = !state.busy && !state.actionBusy,
+                            onBack = backAction,
+                            onAccount = if (workspaceContent != null) LocalAppAccount.current else null,
+                            accountEnabled = !state.busy && !state.actionBusy,
+                            onRefresh = if (state.demo) null else refreshAll, refreshEnabled = state.connected)
+                    shellPageTitle(selected, state.destination)?.let { PageTitle(it, "") }
                     }
                 }
-                if (!state.demo && snapshot != null) item { Text("Last reading ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(snapshot.capturedAt))}", color = Muted, fontSize = 12.sp) }
                 if (snapshot != null && !state.demo && (!state.connected || state.readingsStale)) item {
                     Notice(if (!state.connected) "Session ended · readings are stale" else "Connection interrupted · readings are stale", true)
-                    CossTextButton(onClick = { if (state.connected) model.refresh() else model.reconnect() }) { Text(if (state.connected) "Retry" else "Sign in again") }
+                    if (!state.connected) CossTextButton(onClick = model::reconnect) { Text("Sign in again") }
                 }
                 if (samplesPaused && state.connected && !state.readingsStale) item {
                     Notice("The server is responding but has not sent a new monitoring sample in 15 seconds.", true)
                 }
                 state.message?.let { message -> item { Notice(message, true) } }
-                if (workspaceContent != null) item { MotionIconButton(onClick = { workspaceBack?.invoke() ?: onNavigate() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Go back") } }
                 if (state.actionBusy || state.actionResult != null) item {
                     CossTextButton(onClick = model::showOperation) { Text("${state.operationTitle} · ${if (state.actionBusy) "Running — view progress" else "Result ready"}") }
                 }
                 if (state.diagnostics.isNotEmpty()) item { CossTextButton(onClick = { open(Feature.Diagnostics) }) { Text("Diagnostic running · view status") } }
                 item {
-                    Column(pageMotion(route), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(pageMotion(route), verticalArrangement = Arrangement.spacedBy(PageStackGap)) {
                         if (workspaceContent != null) workspaceContent()
                         else if (selected == null && state.destination == Destination.More) directory()
                         else if (selected == null && state.destination == Destination.Files) ServerFilesScreen(state, model)
@@ -182,7 +165,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                                     directory()
                                 }
                             }
-                            else -> ManagementScreen(selected, state, model, { detail = null }, openBrowser, open)
+                            else -> ManagementScreen(selected, state, model, openBrowser, open)
                         }
                     }
                 }
@@ -191,18 +174,17 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     }
 }
 
-@Composable private fun ServerStrip(name: String, status: String, modifier: Modifier, enabled: Boolean, onClick: () -> Unit) {
-    GlassSurface(modifier, radius = 28.dp, blur = 12.dp) {
-        Row(Modifier.fillMaxWidth().semantics { contentDescription = "Server connections" }
-            .motionClickable(enabled = enabled, onClick = onClick).heightIn(min = 50.dp).padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(CossIcons.Server, null, Modifier.size(17.dp), tint = Signal)
-            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (status == "Connected") Box(Modifier.size(5.dp).background(Color(0xFF249259), RoundedCornerShape(50)))
-            Text(status, style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 1)
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp), tint = Muted)
-        }
-    }
+/** Routes whose screen shows its own state notice instead of a heading; the shell names them once. */
+internal fun shellPageTitle(selected: Feature?, destination: Destination): String? =
+    if (selected == null && destination == Destination.Files) "Server files" else null
+
+/** The documents a route owns; the single header refresh reloads exactly these. */
+internal fun sectionDocumentPaths(selected: Feature?, destination: Destination, administration: Boolean): List<String> = when {
+    selected != null -> ToolCatalog.documents(selected).map { it.second }
+    destination == Destination.Activity -> activityDocumentPaths(administration)
+    destination == Destination.Bandwidth -> bandwidthDocumentPaths(administration)
+    destination == Destination.Overview -> if (administration) listOf("/api/backup", "/api/sysinfo") else emptyList()
+    else -> emptyList()
 }
 
 @Composable internal fun FunctionDock(selected: Feature?, destination: Destination, overview: () -> Unit,
