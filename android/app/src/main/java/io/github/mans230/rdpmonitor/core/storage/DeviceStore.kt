@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import io.github.mans230.rdpmonitor.alerting.PhoneAlerts
 import io.github.mans230.rdpmonitor.core.model.AppSession
 import io.github.mans230.rdpmonitor.core.model.ServerProfile
 import io.github.mans230.rdpmonitor.core.security.PendingPairing
@@ -76,12 +77,18 @@ class DeviceStore(context: Context) {
     }
     fun remove(id: String) {
         profiles.edit().putString("servers", json.encodeToString(profiles().filterNot { it.id == id })).commit()
-        put("session:$id", null)
+        clearSession(id)
     }
     fun session(id: String): AppSession? = get("session:$id")?.let { runCatching { json.decodeFromString<AppSession>(it) }.getOrNull() }
     fun session(value: AppSession) = put("session:${value.profileId}", json.encodeToString(value))
-    fun clearSession(id: String) = put("session:$id", null)
-    fun clearSessions() { secrets.edit().clear().commit() }
+    fun clearSession(id: String) {
+        PhoneAlerts.sessionEnding(appContext, id)
+        put("session:$id", null)
+    }
+    fun clearSessions() {
+        PhoneAlerts.sessionEnding(appContext, null)
+        secrets.edit().clear().commit()
+    }
     fun pending(): PendingPairing? = get("pending")?.let { runCatching { json.decodeFromString<PendingPairing>(it) }.getOrNull() }
     fun pending(value: PendingPairing?) = put("pending", value?.let { json.encodeToString(it) })
     fun pendingUrl(): String? = get("pending-url")

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import io.github.mans230.rdpmonitor.*
+import io.github.mans230.rdpmonitor.alerting.AlertsScreen
 import io.github.mans230.rdpmonitor.data.DemoData
 import io.github.mans230.rdpmonitor.feature.activity.ActivityScreen
 import io.github.mans230.rdpmonitor.feature.bandwidth.BandwidthScreen
@@ -78,7 +79,8 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     val openFiles = { detail = null; model.destination(Destination.Files) }
     val directory: @Composable () -> Unit = {
         MoreScreen(open, { detail = null; connections() },
-            { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles)
+            { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles,
+            onAlerts = { detail = "PhoneAlerts" })
     }
     ActionReviewDialog(state, model)
     OperationFeedback(state, model, openBrowser)
@@ -144,6 +146,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                 item {
                     Column(pageMotion(route), verticalArrangement = Arrangement.spacedBy(PageStackGap)) {
                         if (workspaceContent != null) workspaceContent()
+                        else if (detail == "PhoneAlerts") AlertsScreen(state.selected, state.connected && !state.demo) { open(Feature.Settings) }
                         else if (selected == null && state.destination == Destination.More) directory()
                         else if (selected == null && state.destination == Destination.Files) ServerFilesScreen(state, model)
                         else if (snapshot == null) {

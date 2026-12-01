@@ -34,7 +34,7 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
 
 
 @Composable fun MoreScreen(onFeature: (Feature) -> Unit, onConnections: () -> Unit,
-    onBandwidth: () -> Unit = {}, onActivity: () -> Unit = {}, onFiles: () -> Unit = {}) {
+    onBandwidth: () -> Unit = {}, onActivity: () -> Unit = {}, onFiles: () -> Unit = {}, onAlerts: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val account = LocalAppAccount.current
     val appearance = appearanceAction()
@@ -46,12 +46,14 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
     val common = features(primary)
     val extras = features(advancedTools)
     val showNetwork = matches("Network bandwidth recorded usage upload download")
+    val showAlerts = matches("Alerts phone notifications mute")
     val showFiles = matches("Server files upload download transfer")
     val showConnections = matches("Server connections")
     PageTitle("Server tools", "")
     CossField("Search functions", query, { query = it })
-    if (common.isNotEmpty() || showNetwork || showFiles || showConnections || matches("Activity Events Running apps")) {
+    if (common.isNotEmpty() || showNetwork || showAlerts || showFiles || showConnections || matches("Activity Events Running apps")) {
         CossPanel(inset = 14.dp) {
+            if (showAlerts) DirectoryRow("Alerts", onClick = onAlerts)
             common.forEach { feature ->
                 DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}")) { onFeature(feature) }
                 if (feature == Feature.Processes && showNetwork)

@@ -33,7 +33,7 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
 }
 
 /** Workspace identity stays on the phone; only owner approval grants a server session. */
-@Composable fun AppEntry(model: RdpViewModel, openBrowser: (String) -> Unit,
+@Composable fun AppEntry(model: RdpViewModel, openBrowser: (String) -> Unit, openOverview: Boolean = false,
     signIn: suspend (Context, String) -> GoogleProfile = GoogleIdentity::signIn) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("app_identity", Context.MODE_PRIVATE) }
@@ -44,7 +44,7 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
     }) }
     val state by model.state.collectAsStateWithLifecycle()
     val invitation by model.invitationPrompt.collectAsStateWithLifecycle()
-    var page by key("account-entry-route-v2") { rememberSaveable { mutableStateOf(if (model.hasPendingPairing()) EntryPage.Connection else EntryPage.Welcome) } }
+    var page by key("account-entry-route-v2") { rememberSaveable { mutableStateOf(if (openOverview || model.hasPendingPairing()) EntryPage.Connection else EntryPage.Welcome) } }
     var workspaceShell by key("account-shell-v1") { rememberSaveable { mutableStateOf(false) } }
     var signingIn by remember { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
