@@ -56,7 +56,9 @@ object SnapshotDecoder {
             root.objectAt("cpu").number("cores")?.toInt(), root.arrayAt("sessions").mapNotNull { it as? JsonObject }.map { row ->
                 fun text(key: String) = (row[key] as? JsonPrimitive)?.contentOrNull ?: "Unavailable"
                 RemoteSession(text("user"), text("session"), text("id"), text("state"))
-            }
+            },
+            stale = (root["stale"] as? JsonPrimitive)?.booleanOrNull == true,
+            sampleAgeSeconds = root.number("sample_age")?.takeIf { it >= 0 }
         )
     }
 }

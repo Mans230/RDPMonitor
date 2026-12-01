@@ -126,6 +126,10 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                     Notice(if (!state.connected) "Session ended · readings are stale" else "Connection interrupted · readings are stale", true)
                     CossTextButton(onClick = { if (state.connected) model.refresh() else model.reconnect() }) { Text(if (state.connected) "Retry" else "Sign in again") }
                 }
+                if (snapshot != null && !state.demo && state.connected && snapshot.stale) item {
+                    val age = snapshot.sampleAgeSeconds?.let { (it + 0.5).toLong() }
+                    Notice(if (age != null) "Server paused — no new sample for $age s." else "Server paused — no new sample was reported.", true)
+                }
                 state.message?.let { message -> item { Notice(message, true) } }
                 if (workspaceContent != null) item { MotionIconButton(onClick = { workspaceBack?.invoke() ?: onNavigate() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Go back") } }
                 if (state.actionBusy || state.actionResult != null) item {

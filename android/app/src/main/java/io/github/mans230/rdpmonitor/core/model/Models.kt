@@ -19,7 +19,8 @@ data class Incident(val title: String, val detail: String, val age: String, val 
 data class Snapshot(val host: String, val cpu: Double?, val ram: Double?, val ramUsed: Long?, val ramTotal: Long?,
                     val downloadBps: Double?, val uploadBps: Double?, val sessions: Int?, val disks: List<DiskRow>,
                     val processes: List<ProcessRow>, val history: List<ResourcePoint>, val capturedAt: Long,
-                    val cores: Int? = null, val remoteSessions: List<RemoteSession> = emptyList())
+                    val cores: Int? = null, val remoteSessions: List<RemoteSession> = emptyList(),
+                    val stale: Boolean = false, val sampleAgeSeconds: Double? = null)
 data class TrafficDay(val label: String, val downloadBytes: Long, val uploadBytes: Long) {
     val totalBytes get() = downloadBytes + uploadBytes
 }
