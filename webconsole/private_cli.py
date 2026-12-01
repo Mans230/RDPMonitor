@@ -20,7 +20,7 @@ def execute(wc, argv):
             raise PermissionError('Could not protect private credential storage.')
         Passkeys(candidate['passkey_db'], origin)  # Validate dependencies/origin before saving.
         candidate['mobile_pairing_enabled'] = (
-            argv[2] == '--mobile-pairing' if len(argv) == 3 else wc.STATE.get('mobile_pairing_enabled') is not False
+            argv[2] == '--mobile-pairing' if len(argv) == 3 else True
         )
         wc.atomic_write(wc.STATE_FILE, candidate)
         if not wc.harden_file(wc.STATE_FILE):

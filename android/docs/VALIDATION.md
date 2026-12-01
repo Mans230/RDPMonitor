@@ -1,6 +1,6 @@
 # P0 integration validation — 2026-12-01
 
-Integrated branch: `p0-integration`, based on `origin/liquid` (0.12.1).
+Integrated branch: `p0-integration`, based on `origin/feat/android-liquid-glass` (0.12.1).
 
 - `:app:assembleDebug :app:testDebugUnitTest :app:lintDebug`: BUILD SUCCESSFUL.
 - Android JVM suite: 177 tests, 0 failures, 0 errors.

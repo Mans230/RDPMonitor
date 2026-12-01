@@ -147,6 +147,14 @@ class MobileHTTPTests(unittest.TestCase):
         self.assertNotEqual(cookie, mobile_cookie)
         self.assertEqual(data['scope'], 'monitoring:read')
         self.assertEqual(self.request('GET', '/api/stats', cookie=mobile_cookie)[0], 200)
+        from unittest import mock
+        with mock.patch.object(self.wc, 'rdpm_config', return_value={
+                'cpu_alert_threshold': 60, 'ram_alert_threshold': 70, 'danger_threshold': 85,
+                'critical_threshold': 95, 'disk_threshold': 90, 'muted_until': 0}):
+            status, _, projected = self.request('GET', '/api/stats?view=alert-status', cookie=mobile_cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(projected['version'], 1)
+        self.assertIn('policy', projected)
         # Command reference is a read-only generated document; monitoring may read it.
         status, _, docs = self.request('GET', '/api/docs', cookie=mobile_cookie)
         self.assertEqual(status, 200)

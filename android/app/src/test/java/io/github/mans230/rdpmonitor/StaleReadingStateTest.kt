@@ -38,6 +38,12 @@ class StaleReadingStateTest {
         assertFalse(text.contains("Connection interrupted"))
     }
 
+    @Test fun aDisconnectedLiveReadingIsNotCalledCached() {
+        val text = staleReadingNotice(connected = false, fromCache = false, capturedAt = capturedAt)
+        assertFalse(text.contains("cached"))
+        assertTrue(text.contains("Last reading at ${readingTimestamp(capturedAt)}"))
+    }
+
     @Test fun anInterruptedLiveSessionHasItsOwnWording() {
         val text = staleReadingNotice(connected = true, fromCache = false, capturedAt = capturedAt)
         assertTrue(text.startsWith("Connection interrupted"))

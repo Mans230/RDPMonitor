@@ -78,3 +78,5 @@ consent. Do not enable CORS globally to accommodate the native client.
 Direct native Credential Manager authentication is another possible future
 design. It needs explicit Android origin verification and a tested association
 with the private server; it is not enabled by copying a web Passkey request.
+
+Private-origin boundary: custom DNS names and HTTPS ports are supported, but DNS syntax does not prove a server is private. The server still enforces its loopback/private-proxy client checks. TLS validation, exact configured origin matching and PKCE remain required. Local `private-enable` enables mobile pairing by default, including reconfiguration; pass `--no-mobile-pairing` to keep it disabled.

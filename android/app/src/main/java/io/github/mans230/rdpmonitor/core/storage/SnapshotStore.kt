@@ -163,7 +163,7 @@ class SnapshotStore internal constructor(context: Context, private val cipher: S
         appContext.getSharedPreferences("encrypted_snapshots$namespace", Context.MODE_PRIVATE)
 
     private fun key(profileId: String) = "snapshot:$profileId"
-    private fun aad(profileId: String, origin: String) = "last-snapshot:$profileId|$origin".toByteArray()
+    private fun aad(profileId: String, origin: String) = "last-snapshot:$namespace|$profileId|$origin".toByteArray()
 
     fun save(profile: ServerProfile, snapshot: Snapshot) {
         val bounded = boundedCache(profile, snapshot)
@@ -174,6 +174,7 @@ class SnapshotStore internal constructor(context: Context, private val cipher: S
                 json.encodeToString(CachedEnvelope(snapshot = bounded.copy(history = emptyList(), processes = bounded.processes.take(10))))
             }.getOrNull() ?: return
         }
+        if (encoded.length > MAX_CACHED_CHARS) return
         val sealed = runCatching {
             cipher.encrypt(aad(profile.id, profile.origin), encoded.toByteArray(Charsets.UTF_8))
         }.getOrNull() ?: return // No keystore, no cache: never fall back to plaintext.
