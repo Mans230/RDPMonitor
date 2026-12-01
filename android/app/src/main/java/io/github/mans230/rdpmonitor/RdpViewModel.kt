@@ -25,19 +25,32 @@ data class AppState(val profiles: List<ServerProfile> = emptyList(), val selecte
     val operationTitle: String = "Operation", val operationServer: String = "", val operationVisible: Boolean = false,
     val diagnostics: Set<String> = emptySet(), val editingTool: Tool? = null, val formValues: Map<String, String> = emptyMap(),
     val diagnosticOp: String = "diagnose", val diagnosticArgument: String = "", val readingsStale: Boolean = false,
-    val pairingExpiresAt: Long = 0)
+    val pairingExpiresAt: Long = 0, val connectPending: Boolean = false)
 
 /** A disconnected transport must retain no observations or selections from its former server. */
 internal fun AppState.disconnected(message: String? = null) = AppState(profiles = profiles, message = message)
 internal fun savedConnectionScope(profile: ServerProfile, session: AppSession?, now: Long): String =
     session?.takeIf { it.profileId == profile.id && it.origin == profile.origin && it.expiresAt > now && it.scope in setOf("monitoring:read", "administration") }?.scope ?: "monitoring:read"
 
+internal fun shiftHistory(points: List<ResourcePoint>, from: Long, to: Long): List<ResourcePoint> {
+    val delta = (to / 1000) - (from / 1000)
+    if (delta == 0L) return points
+    if (delta < 0 || delta > 86_400) return emptyList()
+    return points.mapNotNull { point ->
+        val age = point.secondsAgo + delta.toInt()
+        point.copy(secondsAgo = age).takeIf { age <= 86_400 }
+    }
+}
+
 class RdpViewModel(application: Application): AndroidViewModel(application) {
+    private enum class RefreshOutcome { Success, Failed, Stop }
     private val store = DeviceStore(application)
     private val api = PanelApi()
     private val _state = MutableStateFlow(AppState(profiles = store.profiles()))
     val state = _state.asStateFlow()
     private var refreshJob: Job? = null
+    private var resourceHistoryJob: Job? = null
+    private var historyRequest: Pair<String, Long>? = null
     private var documentJob: Job? = null
     private var documentGeneration = 0
     private val diagnosticJobs = mutableMapOf<String, Job>()
@@ -53,12 +66,12 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
 
     fun preview() {
         if (_state.value.actionBusy) return
-        cancelPairing(); refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++
+        cancelPairing(); refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; cancelResourceHistory()
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles(), demo = true, snapshot = DemoData.snapshot())
     }
     fun appIdentityChanged() {
-        refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++
+        refreshJob?.cancel(); cancelResourceHistory(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles())
     }
@@ -71,7 +84,7 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
         viewModelScope.launch { sessions.forEach { (profile, session) -> api.logout(profile, session) } }
         return true
     }
-    fun connectScreen() { refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
+    fun connectScreen() { refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, connectPending = false, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
     fun closeConnections() { _state.update { it.copy(connectionScreen = false) }; foreground(foreground) }
     fun destination(value: Destination) { _state.update { it.copy(destination = value, editingTool = null, formValues = emptyMap()) } }
     fun chooseScope(scope: String) { if (scope !in setOf("monitoring:read", "administration")) return; cancelPairing(); _state.update { it.copy(requestedScope = scope) } }
@@ -130,6 +143,7 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
             _state.update { state -> state.copy(message = it.message ?: "Check the private server address.") }; return
         }
         if (name.trim().length !in 1..60) { _state.update { it.copy(message = "Enter a server name (1–60 characters).") }; return }
+        refreshJob?.cancel(); cancelResourceHistory()
         val profile = store.profiles().firstOrNull { it.origin == origin }?.copy(name = name.trim())
             ?: ServerProfile(name = name.trim(), origin = origin)
         store.save(profile)
@@ -161,7 +175,7 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
                     is DataResult.Failed -> _state.update { it.copy(message = health.message) }
                     else -> _state.update { it.copy(message = "Sign-in is required.") }
                 }
-            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected) }; foreground(foreground) }
+            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }; foreground(foreground) }
         }
     }
     fun hasPendingPairing() = store.accountOwner() != null && store.pending() != null
@@ -175,6 +189,7 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
         store.pendingUrl(null)
         val profile = store.profiles().firstOrNull { it.id == parsed.pending.profileId && it.origin == parsed.pending.origin }
             ?: run { _state.update { it.copy(message = "The server profile changed. Start sign-in again.") }; return }
+        refreshJob?.cancel(); cancelResourceHistory()
         viewModelScope.launch {
             _state.update { it.copy(busy = true, selected = profile, demo = false, snapshot = null, connected = false, pairingCode = null, pairingUrl = null) }
             try {
@@ -183,26 +198,70 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
                     is DataResult.Failed -> _state.update { it.copy(message = result.message) }
                     else -> _state.update { it.copy(message = "App sign-in could not be completed.") }
                 }
-            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected) }; foreground(foreground) }
+            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }; foreground(foreground) }
         }
     }
-    private suspend fun refresh(profile: ServerProfile) {
-        val session = store.session(profile.id) ?: return
+    private suspend fun refresh(profile: ServerProfile): RefreshOutcome {
+        val session = store.session(profile.id) ?: return RefreshOutcome.Stop
+        fun stillCurrent() = !_state.value.demo && _state.value.selected?.id == profile.id &&
+            store.session(profile.id)?.cookie == session.cookie
         if (session.expiresAt <= System.currentTimeMillis()) {
-            store.clearSession(profile.id)
-            _state.update { it.sessionEnded() }
-            return
-        }
-        when (val result = api.snapshot(profile, session)) {
-            is DataResult.Ready -> {
-                if (_state.value.demo || _state.value.selected?.id != profile.id || store.session(profile.id)?.cookie != session.cookie) return
-                store.session(session.copy(expiresAt = System.currentTimeMillis() + session.idleSeconds * 1000L))
-                _state.update { it.copy(snapshot = result.value, demo = false, connected = true, readingsStale = false, message = null, administration = session.scope == "administration") }
+            if (stillCurrent()) {
+                store.clearSession(profile.id)
+                _state.update { it.sessionEnded() }
             }
-            DataResult.SignInRequired -> { store.clearSession(profile.id); _state.update { it.sessionEnded() } }
-            is DataResult.Failed -> _state.update { it.copy(message = result.message, readingsStale = true) }
-            else -> Unit
+            return RefreshOutcome.Stop
         }
+        return when (val result = api.snapshot(profile, session)) {
+            is DataResult.Ready -> {
+                if (!stillCurrent()) return RefreshOutcome.Stop
+                val active = session.copy(expiresAt = System.currentTimeMillis() + session.idleSeconds * 1000L)
+                store.session(active)
+                val sample = result.value
+                val previous = _state.value.snapshot
+                val history = previous?.let { shiftHistory(it.history, it.capturedAt, sample.capturedAt) }.orEmpty()
+                _state.update {
+                    // A recovered connection closes the form it fell back to; a chooser the user opened stays open.
+                    it.copy(snapshot = sample.copy(history = history), demo = false, connected = true,
+                        readingsStale = false, message = null, administration = session.scope == "administration",
+                        connectionScreen = if (it.connectPending) false else it.connectionScreen, connectPending = false)
+                }
+                loadResourceHistory(profile, active, sample, first = previous == null)
+                RefreshOutcome.Success
+            }
+            DataResult.SignInRequired -> {
+                if (stillCurrent()) { store.clearSession(profile.id); _state.update { it.sessionEnded() } }
+                RefreshOutcome.Stop
+            }
+            is DataResult.Failed -> {
+                if (stillCurrent()) _state.update { it.copy(message = result.message, readingsStale = true) }
+                RefreshOutcome.Failed
+            }
+            else -> RefreshOutcome.Stop
+        }
+    }
+    private fun loadResourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot, first: Boolean) {
+        if (_state.value.demo) return
+        val now = System.nanoTime() / 1_000_000L
+        val key = "${profile.id}:${session.cookie}"
+        val previous = historyRequest
+        if (!first && previous != null && previous.first == key &&
+            (resourceHistoryJob?.isActive == true || now - previous.second < 60_000)) return
+        resourceHistoryJob?.cancel()
+        historyRequest = key to now
+        resourceHistoryJob = viewModelScope.launch {
+            val result = api.resourceHistory(profile, session, sample)
+            if (result is DataResult.Ready && store.session(profile.id)?.cookie == session.cookie) {
+                _state.update { state ->
+                    val current = state.snapshot
+                    if (state.demo || state.selected?.id != profile.id || current == null) state
+                    else state.copy(snapshot = current.copy(history = shiftHistory(result.value, sample.capturedAt, current.capturedAt)))
+                }
+            }
+        }
+    }
+    private fun cancelResourceHistory() {
+        resourceHistoryJob?.cancel(); resourceHistoryJob = null; historyRequest = null
     }
     fun refresh() { if (_state.value.demo) return; _state.value.selected?.let { viewModelScope.launch { refresh(it) } } }
     fun loadDocuments(paths: List<String>) {
@@ -294,7 +353,7 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
     fun disconnect() {
         val profile = _state.value.selected ?: return
         if (_state.value.busy || _state.value.actionBusy) return
-        refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++
+        refreshJob?.cancel(); cancelResourceHistory(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
@@ -314,8 +373,28 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
     }
     fun foreground(active: Boolean) {
         foreground = active; refreshJob?.cancel()
-        if (active && _state.value.connected && !_state.value.demo) refreshJob = viewModelScope.launch {
-            while (isActive && _state.value.connected && !_state.value.demo) { _state.value.selected?.let { refresh(it) }; delay(5_000) }
+        if (!active || _state.value.demo) return
+        val profile = _state.value.selected ?: return
+        if (store.session(profile.id) == null) return
+        refreshJob = viewModelScope.launch {
+            var backoff = 5_000L
+            while (isActive && foreground && !_state.value.demo) {
+                val current = _state.value.selected ?: break
+                if (store.session(current.id) == null) break
+                val outcome = refresh(current)
+                if (outcome == RefreshOutcome.Stop) break
+                if (outcome == RefreshOutcome.Failed) {
+                    delay(backoff)
+                    backoff = when (backoff) {
+                        5_000L -> 10_000L
+                        10_000L -> 20_000L
+                        else -> 30_000L
+                    }
+                } else {
+                    backoff = 5_000L
+                    delay(backoff)
+                }
+            }
         }
     }
 }
