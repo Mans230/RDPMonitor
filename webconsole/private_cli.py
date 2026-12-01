@@ -31,6 +31,19 @@ def execute(wc, argv):
         return 0
     if not wc.passkey_mode():
         raise ValueError('Private Passkey mode is not configured.')
+    if command == 'pairing':
+        if len(argv) != 2 or argv[1] not in ('on', 'off'):
+            raise ValueError('Usage: pairing on|off')
+        # Merge into the file as it is on disk so a concurrent settings save is not reverted.
+        disk = wc.load_json(wc.STATE_FILE, {})
+        updated = dict(disk if isinstance(disk, dict) and disk else wc.STATE, mobile_pairing_enabled=argv[1] == 'on')
+        wc.atomic_write(wc.STATE_FILE, updated)
+        if not wc.harden_file(wc.STATE_FILE):
+            raise PermissionError('Could not protect panel state.')
+        wc.STATE['mobile_pairing_enabled'] = updated['mobile_pairing_enabled']
+        print('Native app pairing enabled.' if updated['mobile_pairing_enabled']
+              else 'Native app pairing disabled.')
+        return 0
     store = wc.passkey_store()
     if command == 'passkey-pending' and len(argv) == 1:
         import json
