@@ -34,7 +34,8 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
 
 
 @Composable fun MoreScreen(onFeature: (Feature) -> Unit, onConnections: () -> Unit,
-    onBandwidth: () -> Unit = {}, onActivity: () -> Unit = {}, onFiles: () -> Unit = {}, onAlerts: () -> Unit) {
+    onBandwidth: () -> Unit = {}, onActivity: () -> Unit = {}, onFiles: () -> Unit = {},
+    onAlerts: () -> Unit = {}, administration: Boolean = true) {
     var query by rememberSaveable { mutableStateOf("") }
     val account = LocalAppAccount.current
     val appearance = appearanceAction()
@@ -55,7 +56,7 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
         CossPanel(inset = 14.dp) {
             if (showAlerts) DirectoryRow("Alerts", onClick = onAlerts)
             common.forEach { feature ->
-                DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}")) { onFeature(feature) }
+                DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}"), administrationOnly = !administration && feature.requiresAdministration) { onFeature(feature) }
                 if (feature == Feature.Processes && showNetwork)
                     DirectoryRow("Network & bandwidth", onClick = onBandwidth)
             }
@@ -72,7 +73,7 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
                 Text(if (expanded) "Hide advanced tools" else "Advanced tools")
             }
             if (expanded) extras.forEach { feature ->
-                DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}")) { onFeature(feature) }
+                DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}"), administrationOnly = !administration && feature.requiresAdministration) { onFeature(feature) }
             }
         }
     }
@@ -82,9 +83,10 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
     }
 }
 
-@Composable internal fun DirectoryRow(title: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+@Composable internal fun DirectoryRow(title: String, modifier: Modifier = Modifier, administrationOnly: Boolean = false, onClick: () -> Unit) {
     Row(modifier.fillMaxWidth().motionClickable(onClick = onClick).heightIn(min = 48.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f))
+        if (administrationOnly) Text("Admin", Modifier.padding(end = 8.dp), color = Muted, style = MaterialTheme.typography.labelSmall)
         Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Open $title", Modifier.size(18.dp), tint = Muted)
     }
 }

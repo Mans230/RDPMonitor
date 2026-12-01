@@ -14,11 +14,11 @@ INVITE_LINK = 'io.github.mans230.rdpmonitor://pair/confirm'
 INVITATION_TTL = 300   # A link the owner hands to a phone once; digest stored only.
 CONFIRMATION_TTL = 300  # Time for the owner to approve and the app to collect its code.
 CODE_TTL = 60          # Authorization codes are ordinary, short-lived PKCE codes.
-READ_PATHS = frozenset(('/api/session', '/api/stats', '/api/history', '/api/apps/history', '/api/apps/icon', '/api/bandwidth/usage'))
+READ_PATHS = frozenset(('/api/session', '/api/stats', '/api/history', '/api/apps/history', '/api/apps/icon', '/api/bandwidth/usage', '/api/docs'))
 MANAGE_PATHS = READ_PATHS | frozenset(('/api/bandwidth/connections', '/api/security', '/api/proc',
     '/api/sysinfo', '/api/netstat', '/api/services', '/api/backup', '/api/suite-update',
     '/api/setup', '/api/setup/jobs', '/api/setup/browse', '/api/rdp', '/api/settings',
-    '/api/traps', '/api/automation', '/api/users', '/api/diag', '/api/audit', '/api/usage', '/api/docs'))
+    '/api/traps', '/api/automation', '/api/users', '/api/diag', '/api/audit', '/api/usage'))
 
 
 class PairingError(ValueError):

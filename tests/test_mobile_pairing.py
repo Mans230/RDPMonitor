@@ -147,6 +147,10 @@ class MobileHTTPTests(unittest.TestCase):
         self.assertNotEqual(cookie, mobile_cookie)
         self.assertEqual(data['scope'], 'monitoring:read')
         self.assertEqual(self.request('GET', '/api/stats', cookie=mobile_cookie)[0], 200)
+        # Command reference is a read-only generated document; monitoring may read it.
+        status, _, docs = self.request('GET', '/api/docs', cookie=mobile_cookie)
+        self.assertEqual(status, 200)
+        self.assertTrue(docs['markdown'])
         self.assertEqual(self.request('GET', '/api/setup', cookie=mobile_cookie)[0], 403)
         self.assertEqual(self.request('GET', '/api/mobile/v1/sessions', cookie=mobile_cookie)[0], 403)
         self.assertEqual(self.request('POST', '/api/action', {'action': 'reboot'}, mobile_cookie,
@@ -158,6 +162,29 @@ class MobileHTTPTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/api/mobile/v1/revoke', {'id': sessions['items'][0]['id']},
             cookie, {'X-CSRF-Token': csrf})[0], 200)
         self.assertEqual(self.request('GET', '/api/stats', cookie=mobile_cookie)[0], 401)
+
+    def test_monitoring_cannot_read_audit_but_administration_can(self):
+        owner, csrf, _ = self.owner()
+        verifier, request_id = self.pairing()
+        _, _, consent = self.request('POST', '/api/mobile/v1/consent',
+            dict(request=request_id, approve=True), owner, {'X-CSRF-Token': csrf})
+        code = parse_qs(urlsplit(consent['redirect_uri']).query)['code'][0]
+        _, headers, _ = self.request('POST', '/api/mobile/v1/exchange',
+            dict(code=code, code_verifier=verifier, redirect_uri=REDIRECT))
+        monitoring = headers['Set-Cookie'].split(';')[0]
+        self.assertEqual(self.request('GET', '/api/audit', cookie=monitoring)[0], 403)
+        self.assertEqual(self.request('GET', '/api/security', cookie=monitoring)[0], 403)
+        owner2, csrf2, _ = self.owner()
+        verifier2, request_id2 = self.pairing('administration')
+        _, _, consent2 = self.request('POST', '/api/mobile/v1/consent',
+            dict(request=request_id2, approve=True), owner2, {'X-CSRF-Token': csrf2})
+        code2 = parse_qs(urlsplit(consent2['redirect_uri']).query)['code'][0]
+        _, headers2, app2 = self.request('POST', '/api/mobile/v1/exchange',
+            dict(code=code2, code_verifier=verifier2, redirect_uri=REDIRECT))
+        admin = headers2['Set-Cookie'].split(';')[0]
+        status, _, audit = self.request('GET', '/api/audit', cookie=admin)
+        self.assertEqual(status, 200)
+        self.assertIn('items', audit)
 
     def test_disabled_origin_no_consent_and_revoked_passkey(self):
         self.wc.STATE['mobile_pairing_enabled'] = False

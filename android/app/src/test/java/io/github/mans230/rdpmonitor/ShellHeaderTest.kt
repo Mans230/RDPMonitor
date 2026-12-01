@@ -9,7 +9,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.ViewModelProvider
 import io.github.mans230.rdpmonitor.feature.more.Feature
+import io.github.mans230.rdpmonitor.feature.more.MoreScreen
 import io.github.mans230.rdpmonitor.feature.more.ToolCatalog
+import io.github.mans230.rdpmonitor.feature.more.requiresAdministration
 import io.github.mans230.rdpmonitor.feature.more.banDuration
 import io.github.mans230.rdpmonitor.feature.more.failedLoginCard
 import io.github.mans230.rdpmonitor.ui.components.*
@@ -74,13 +76,17 @@ class ShellHeaderTest {
     }
 
     @Test fun oneHeaderRefreshReloadsTheDocumentsEachPageOwns() {
+        // Administration sections refresh the full catalog; monitoring refreshes only read-allowed documents.
         assertEquals(listOf("/api/security", "/api/rdp", "/api/traps"), sectionDocumentPaths(Feature.Protection, Destination.More, administration = true))
         assertEquals(listOf("/api/backup", "/api/setup", "/api/setup/jobs"), sectionDocumentPaths(Feature.Backups, Destination.More, administration = true))
         assertEquals(listOf("/api/settings"), sectionDocumentPaths(Feature.Settings, Destination.More, administration = true))
         assertTrue(sectionDocumentPaths(Feature.Processes, Destination.More, administration = true).isEmpty())
-        // Every section page is refreshed from the same document list the page itself loads.
+        assertTrue(sectionDocumentPaths(Feature.Protection, Destination.More, administration = false).isEmpty())
+        assertEquals(listOf("/api/docs"), sectionDocumentPaths(Feature.Reference, Destination.More, administration = false))
+        // Every administration section page is refreshed from the same document list the page itself loads.
         Feature.entries.forEach { feature ->
-            assertEquals(ToolCatalog.documents(feature).map { it.second }, sectionDocumentPaths(feature, Destination.More, administration = true))
+            assertEquals(ToolCatalog.documentsFor(feature, administration = true).map { it.second }, sectionDocumentPaths(feature, Destination.More, administration = true))
+            assertEquals(ToolCatalog.documentsFor(feature, administration = false).map { it.second }, sectionDocumentPaths(feature, Destination.More, administration = false))
         }
         assertEquals(listOf("/api/backup", "/api/sysinfo"), sectionDocumentPaths(null, Destination.Overview, administration = true))
         assertTrue(sectionDocumentPaths(null, Destination.Overview, administration = false).isEmpty())
@@ -126,6 +132,36 @@ class ShellHeaderTest {
         assertTrue(permanent.fields.none { it.label == "Active ban" })
         // An older server without the object keeps only the reported RDP policy card.
         assertNull(failedLoginCard(buildJsonObject { put("port", 3389) }))
+    }
+}
+
+/** The More directory labels administration-only rows when the session is monitoring-only. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w390dp-h844dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class MoreScopeLabelTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    private fun directory(administration: Boolean, onFeature: (Feature) -> Unit = {}) {
+        ui.setContent { RdpTheme { Column {
+            MoreScreen(onFeature, onConnections = {}, administration = administration)
+        } } }
+        ui.onNodeWithText("Advanced tools").performClick()
+    }
+
+    @Test fun monitoringModeLabelsAdministrationOnlyRows() {
+        directory(administration = false)
+        ui.onNodeWithTag("feature-Protection").assertExists()
+        // Every administration-only feature row carries the Admin label in a monitoring session.
+        ui.onAllNodes(hasText("Admin")).assertCountEquals(Feature.entries.count { it.requiresAdministration })
+        // Primary monitoring rows carry no admin label.
+        ui.onNodeWithTag("feature-Processes").assertExists()
+        ui.onNodeWithText("Processes").assertExists()
+    }
+
+    @Test fun administrationModeShowsNoAdminLabels() {
+        directory(administration = true)
+        ui.onAllNodes(hasText("Admin", substring = true)).assertCountEquals(0)
     }
 }
 

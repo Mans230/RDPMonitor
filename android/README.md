@@ -152,8 +152,31 @@ Native sections use the existing validated server operations and execution gates
 See [management permissions and coverage](docs/MANAGEMENT.md) and
 [the original TEST setup](docs/TEST_PAIRING.md).
 
-The app does not install a VPN, expose the server publicly, or use a shared
-token. The server owner sets up the private network and HTTPS proxy separately.
+### What monitoring and administration include
+
+- **Monitoring** is a read-only allow-list: live session/stats (`/api/session`,
+  `/api/stats`), resource and network history, app history and icons,
+  bandwidth usage (`/api/bandwidth/usage`) and the command reference
+  (`/api/docs`). It cannot run actions and cannot read recorded audit events,
+  protection, backups, setup, RDP policy, settings, users, services,
+  diagnostics or bandwidth connections. In a monitoring session, sections that
+  need administration show a capability card with
+  **Approve administration for this server** and issue no admin requests;
+  Activity shows live process data with a
+  "Recorded events require administration" notice; the More directory labels
+  these rows `Admin`.
+- **Administration** adds the management allow-list (`MANAGE_PATHS` in
+  `webconsole/mobile_pairing.py`): security/protection, RDP policy, users,
+  services, sysinfo, netstat, backups, setup and jobs, suite updates, settings,
+  traps, automation, diagnostics, recorded audit events (`/api/audit`), usage
+  summaries and bandwidth connections, plus reviewed server actions.
+  `/api/audit` returns the full event log without monitoring filtering, so it
+  is only granted to administration sessions.
+
+Tailscale remains a separate prerequisite. The app does not install a VPN,
+expose the server publicly, or use a shared token; the server owner sets up the
+private network and HTTPS proxy separately. Production deployment is performed
+after automated checks under the owner's standing authorization.
 
 ## Structure
 

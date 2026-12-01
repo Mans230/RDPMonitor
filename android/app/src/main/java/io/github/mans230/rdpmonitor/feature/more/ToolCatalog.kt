@@ -57,7 +57,14 @@ private fun setup(title: String, op: String, vararg fields: ToolField) = Tool(ti
     if (op == "schedule") "Save the schedule and local retention policy. A lower retention maximum can remove older local archives during future backups."
     else "Change server setup: $title. Existing server checks and job status apply.", "setup", mapOf("op" to op), fields.toList())
 
+/** Features whose documents live outside the monitoring READ_PATHS allow-list; they need the administration scope. */
+val Feature.requiresAdministration: Boolean
+    get() = this !in setOf(Feature.Reference, Feature.Processes, Feature.History, Feature.Diagnostics)
+
 object ToolCatalog {
+    /** Documents this feature may request under the current scope; administration-only features list none while monitoring. */
+    fun documentsFor(feature: Feature, administration: Boolean): List<Pair<String, String>> =
+        if (!administration && feature.requiresAdministration) emptyList() else documents(feature)
     fun documents(feature: Feature): List<Pair<String, String>> = when (feature) {
         Feature.Protection -> listOf("Protection" to "/api/security", "RDP policy" to "/api/rdp", "Account traps" to "/api/traps")
         Feature.Backups -> listOf("Backup status" to "/api/backup", "Sources and schedule" to "/api/setup", "Operations" to "/api/setup/jobs")
