@@ -1,3 +1,30 @@
+# Signed release validation
+
+From `android`, configure the four signing environment variables described in
+[Signed releases](../README.md#signed-releases), then run:
+
+```powershell
+.\gradlew.bat --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+.\scripts\build-release.ps1
+& "$env:ANDROID_HOME\build-tools\36.0.0\apksigner.bat" verify --verbose --print-certs app\build\outputs\apk\release\app-release.apk
+jarsigner -verify -strict -verbose -certs app\build\outputs\bundle\release\app-release.aab
+```
+
+For an explicit version, run `.\scripts\build-release.ps1 -VersionCode 19
+-VersionName '0.12.2'` or `.\gradlew.bat --no-daemon :app:assembleRelease
+:app:bundleRelease -PversionCode=19 -PversionName=0.12.2`. Verify the
+certificate fingerprint against the intended release key. A self-signed
+certificate may cause `jarsigner -strict` to report trust warnings; inspect
+the signature and fingerprint rather than treating an untrusted signer as a
+valid production identity. Check a missing-signing-material build fails and a
+debug build still works. On a device, exercise serialization-backed API data,
+Compose navigation, HTTPS with OkHttp, browser handoff and credential sign-in
+in the minified APK; a successful R8 build alone does not prove runtime behavior.
+
+The Android OAuth client for release package `io.github.mans230.rdpmonitor`
+must be registered with the SHA-1 of the certificate signing the installed
+release APK. Store signing and app-store signing keys can differ.
+
 # Foundation validation — 2026-11-25
 
 Branch: `feature/android-companion`. Scope: Android companion only.
