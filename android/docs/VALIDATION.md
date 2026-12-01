@@ -1,3 +1,28 @@
+# P0 integration validation — 2026-12-01
+
+Integrated branch: `p0-integration`, based on `origin/liquid` (0.12.1).
+
+- `:app:assembleDebug :app:testDebugUnitTest :app:lintDebug`: BUILD SUCCESSFUL.
+- Android JVM suite: 177 tests, 0 failures, 0 errors.
+- Android lint: 0 errors, 57 advisory warnings.
+- Signed release: `:app:assembleRelease` with a temporary test keystore
+  succeeded; APK Signature Scheme v2 verified. Package
+  `io.github.mans230.rdpmonitor`, versionCode 18, versionName 0.12.1.
+- Missing-signing-material `assembleRelease` fails with the configured
+  `ANDROID_KEYSTORE_*` message; debug builds remain signing-free.
+- Focused server tests: 57 passed (`test_mobile_pairing`,
+  `test_mobile_invitations`, `test_bridge_diagnostics`, `test_pair_phone`,
+  `test_panel_setup`, `test_alert_status_projection`).
+- Full Python suite: 466 tests, 2 skipped, 1 failure and 3 errors. The
+  `test_mobile_messages` failure reproduces on the unmodified `p0-release`
+  baseline; the `test_suite_update` errors require an Administrator/SYSTEM
+  runtime. Neither is caused by the P0 changes.
+
+Not verified: physical-device navigation/Keystore/Passkey/Tailscale acceptance,
+real background-delivery timing, notification permission UX on Android 13+,
+release-key OAuth registration, and a production signed artifact. The release
+APK used a disposable test key and must not be distributed.
+
 # Signed release validation
 
 From `android`, configure the four signing environment variables described in
