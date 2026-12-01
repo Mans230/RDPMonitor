@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -47,6 +48,10 @@ internal fun serverFormError(name: String, address: String): String? = when {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val approvalView = remember { BringIntoViewRequester() }
+    val formScroll = rememberScrollState()
+    LaunchedEffect(error, state.message) {
+        if (error != null || state.message != null) formScroll.scrollTo(0)
+    }
     val available = !state.busy && !state.actionBusy
     val awaitingApproval = state.pairingUrl != null || state.shortPairingCode != null
     val labelSize = if (LocalConfiguration.current.screenWidthDp < 640) 16.sp else 14.sp
@@ -84,7 +89,7 @@ internal fun serverFormError(name: String, address: String): String? = when {
                 else -> OnboardingPrimary("Connect server", { submit(connect) }, available)
             }
         }) {
-            OnboardingBody {
+            OnboardingBody(scrollState = formScroll) {
                 Spacer(Modifier.height(31.dp))
                 OnboardingMark(small = true); Spacer(Modifier.height(22.dp))
                 OnboardingHeadline("Add your server.", server = true); Spacer(Modifier.height(32.dp))

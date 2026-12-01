@@ -1,6 +1,8 @@
 package io.github.mans230.rdpmonitor
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -20,6 +22,20 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ServerEntryJourneyTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    @Test @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun connectionFailureReturnsTheFormToItsHeading() {
+        val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]
+        val state = mutableStateOf(AppState())
+        ui.setContent { RdpTheme { ConnectScreen(state.value, model, {}) } }
+        val form = ui.onNode(hasScrollAction() and hasAnyDescendant(hasTestTag("add-server-heading")))
+        form.performTouchInput { swipeUp() }
+        ui.runOnIdle { state.value = state.value.copy(message = "Private HTTPS failed. Check the server connection.") }
+        ui.waitForIdle()
+        ui.onNodeWithTag("add-server-heading").assertIsDisplayed()
+        val range = form.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+        assertEquals(0f, range.value(), 0f)
+        ui.onNodeWithText("Connect server").assertIsDisplayed()
+    }
     @Test fun validatesBeforeCallingTheRealConnectionBoundary() {
         val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]
         var submitted: Pair<String, String>? = null

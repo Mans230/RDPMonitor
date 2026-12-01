@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,10 +53,11 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
     }
 }
 
-@Composable fun OnboardingBody(bottomInset: Int = 0, centered: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+@Composable fun OnboardingBody(bottomInset: Int = 0, centered: Boolean = false,
+                              scrollState: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val bodyHeight = maxHeight
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = bodyHeight).padding(bottom = bottomInset.dp),
+        Column(Modifier.fillMaxWidth().verticalScroll(scrollState).heightIn(min = bodyHeight).padding(bottom = bottomInset.dp),
             verticalArrangement = if (centered) Arrangement.Center else Arrangement.Top, content = content)
     }
 }
