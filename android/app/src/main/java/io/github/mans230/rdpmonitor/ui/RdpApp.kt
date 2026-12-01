@@ -131,8 +131,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                     }
                 }
                 if (snapshot != null && !state.demo && (!state.connected || state.readingsStale)) item {
-                    Notice(if (!state.connected) "Session ended · readings are stale" else "Connection interrupted · readings are stale", true)
-                    if (!state.connected) CossTextButton(onClick = model::reconnect) { Text("Sign in again") }
+                    StaleReadingBanner(state, onRetry = model::refresh, onSignIn = model::reconnect)
                 }
                 if (samplesPaused && state.connected && !state.readingsStale) item {
                     Notice("The server is responding but has not sent a new monitoring sample in 15 seconds.", true)
@@ -170,6 +169,21 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * The one stale-reading banner. It names the exact last-reading time and never lets old values
+ * read as live; Retry is available even while disconnected so a restored session can resume.
+ */
+@Composable internal fun StaleReadingBanner(state: AppState, onRetry: () -> Unit, onSignIn: () -> Unit) {
+    val snapshot = state.snapshot ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Notice(staleReadingNotice(state.connected, state.snapshotFromCache, snapshot.capturedAt), true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CossTextButton(onClick = onRetry) { Text("Retry") }
+            if (!state.connected) CossTextButton(onClick = onSignIn) { Text("Sign in again") }
         }
     }
 }
