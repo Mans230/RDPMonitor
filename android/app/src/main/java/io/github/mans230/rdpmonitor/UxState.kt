@@ -9,7 +9,7 @@ fun rootBack(hasDetail: Boolean, destination: Destination): RootBack = when {
     destination != Destination.Overview -> RootBack.Overview
     else -> RootBack.System
 }
-fun AppState.sessionEnded() = copy(connected = false, administration = false, readingsStale = true, review = null,
+fun AppState.sessionEnded() = copy(connected = false, administration = false, readingsStale = true, review = null, connectPending = false,
     message = "Your session ended. Sign in again to resume live readings.")
 
 /** The exact wall-clock time of the last reading, so a stale banner never hides its age. */

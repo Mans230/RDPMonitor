@@ -192,7 +192,7 @@ class MobileHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(health, {'ok': True, 'ts': health['ts'], 'auth': 'passkey',
                                   'mobile_pairing_supported': True, 'mobile_pairing': False,
-                                  'mobile_code_pairing': False})
+                                  'mobile_code_pairing': False, 'mobile_pairing_hint': self.wc.MOBILE_PAIRING_HINT})
         self.assertEqual(self.request('POST', '/api/mobile/v1/pairings', {})[0], 404)
         self.wc.STATE['mobile_pairing_enabled'] = True
         cookie, csrf, fingerprint = self.owner()

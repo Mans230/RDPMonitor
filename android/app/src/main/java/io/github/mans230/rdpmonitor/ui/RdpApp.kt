@@ -139,10 +139,6 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                 if (samplesPaused && state.connected && !state.readingsStale) item {
                     Notice("The server is responding but has not sent a new monitoring sample in 15 seconds.", true)
                 }
-                if (snapshot != null && !state.demo && state.connected && snapshot.stale) item {
-                    val age = snapshot.sampleAgeSeconds?.let { (it + 0.5).toLong() }
-                    Notice(if (age != null) "Server paused — no new sample for $age s." else "Server paused — no new sample was reported.", true)
-                }
                 state.message?.let { message -> item { Notice(message, true) } }
                 if (state.actionBusy || state.actionResult != null) item {
                     CossTextButton(onClick = model::showOperation) { Text("${state.operationTitle} · ${if (state.actionBusy) "Running — view progress" else "Result ready"}") }
@@ -188,7 +184,13 @@ import io.github.mans230.rdpmonitor.ui.theme.*
 @Composable internal fun StaleReadingBanner(state: AppState, onRetry: () -> Unit, onSignIn: () -> Unit) {
     val snapshot = state.snapshot ?: return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Notice(staleReadingNotice(state.connected, state.snapshotFromCache, snapshot.capturedAt), true)
+        val paused = state.connected && !state.snapshotFromCache && snapshot.stale
+        val age = snapshot.sampleAgeSeconds?.let { (it + 0.5).toLong() }
+        val message = if (paused) {
+            val detail = if (age != null) "no new sample for $age s" else "no new sample was reported"
+            "Server paused — $detail. Last reading at ${readingTimestamp(snapshot.capturedAt)}."
+        } else staleReadingNotice(state.connected, state.snapshotFromCache, snapshot.capturedAt)
+        Notice(message, true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CossTextButton(onClick = onRetry) { Text("Retry") }
             if (!state.connected) CossTextButton(onClick = onSignIn) { Text("Sign in again") }
