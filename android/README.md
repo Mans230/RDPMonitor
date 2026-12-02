@@ -110,6 +110,10 @@ available as a fallback and is required for administration.
 - Activity and process views; grouped Protection, Backups, RDP access, Cloud,
   Commands, Updates and Access workflow outlines.
 - Foreground-only polling and retention of previous readings on refresh failure.
+- Home-screen widget and Quick Settings tile show the selected server's encrypted
+  last cached CPU, RAM and highest disk usage. They never fetch readings; the
+  timestamp and connection-unknown/stale label distinguish cached data from live
+  status. Android controls widget update timing.
 - Keystore-encrypted native session storage and a tested PKCE callback boundary.
 
 
