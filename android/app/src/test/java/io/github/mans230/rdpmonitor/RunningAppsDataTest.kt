@@ -103,8 +103,8 @@ class RunningAppsDataTest {
     @Test fun cachedHostHistoryMovesWithTheSampleAndExpiresOldPoints() {
         val readings = listOf(ResourcePoint(86_390, 40.0, 65.0), ResourcePoint(60, null, null), ResourcePoint(0, 30.0, 65.0))
         val moved = shiftHistory(readings, 1_100, 12_050)
-        assertEquals(listOf(71, 11), moved.map { it.secondsAgo })
-        assertNull(moved[0].cpu)
+        assertEquals(listOf(86_401, 71, 11), moved.map { it.secondsAgo })
+        assertNull(moved[1].cpu)
         assertTrue(shiftHistory(readings, 12_050, 1_100).isEmpty())
     }
 

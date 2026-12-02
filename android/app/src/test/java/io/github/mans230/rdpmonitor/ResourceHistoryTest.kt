@@ -24,11 +24,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Live windows read the server's two-second sampler; only the 30 minute window is recorded. */
+/** Live windows read the server's two-second sampler; recorded windows cover its three-day retention. */
 class ResourceHistoryWindowTest {
     @Test fun windowsAreCompactAndOnlyShortOnesAreLive() {
-        assertEquals(listOf(30, 60, 300, 1_800), resourceHistoryWindows)
-        assertEquals(listOf("30 s", "1 min", "5 min", "30 min"), resourceHistoryWindows.map(::resourceWindowLabel))
+        assertEquals(listOf(30, 60, 300, 3_600, 21_600, 86_400, 259_200), resourceHistoryWindows)
+        assertEquals(listOf("30 s", "1 min", "5 min", "1 hr", "6 hr", "24 hr", "72 hr"),
+            resourceHistoryWindows.map(::resourceWindowLabel))
         assertEquals(listOf(30, 60, 300), resourceHistoryWindows.filter(::resourceWindowIsLive))
     }
 
@@ -37,7 +38,10 @@ class ResourceHistoryWindowTest {
         assertEquals(listOf("1 min ago", "30 s", "Now"), chartAxisLabels(60))
         assertEquals(listOf("5 min ago", "2.5 min", "Now"), chartAxisLabels(300))
         assertEquals(listOf("30 min ago", "15 min", "Now"), chartAxisLabels(1_800))
+        assertEquals(listOf("1 hr ago", "30 min", "Now"), chartAxisLabels(3_600))
+        assertEquals(listOf("6 hr ago", "3 hr", "Now"), chartAxisLabels(21_600))
         assertEquals(listOf("24 hr ago", "12 hr", "Now"), chartAxisLabels(86_400))
+        assertEquals(listOf("72 hr ago", "36 hr", "Now"), chartAxisLabels(259_200))
         assertEquals("Now", axisAgeLabel(0))
     }
 }
@@ -61,17 +65,20 @@ class ResourceHistoryScreenTest {
 
     @Test fun everyWindowDrawsItsOwnSourceAndAxis() {
         page(live)
-        ui.onNodeWithText("30 min ago").assertIsDisplayed()
+        ui.onNodeWithText("24 hr ago").assertIsDisplayed()
         ui.onNodeWithText("Two-second live readings").assertDoesNotExist()
         ui.onNodeWithText("30 s").performClick()
         ui.onNodeWithText("30 s ago").assertIsDisplayed()
-        ui.onNodeWithText("30 min ago").assertDoesNotExist()
+        ui.onNodeWithText("24 hr ago").assertDoesNotExist()
         ui.onNodeWithText("Two-second live readings · missing samples stay as gaps").assertExists()
         ui.onNodeWithText("5 min").performClick()
         ui.onNodeWithText("5 min ago").assertIsDisplayed()
         ui.onNodeWithText("2.5 min").assertIsDisplayed()
         ui.onNodeWithText("1 min").performClick()
         ui.onNodeWithText("1 min ago").assertIsDisplayed()
+        ui.onNodeWithText("72 hr").performClick()
+        ui.onNodeWithText("72 hr ago").assertIsDisplayed()
+        ui.onNodeWithText("36 hr").assertIsDisplayed()
     }
 
     @Test fun aServerWithoutLiveReadingsKeepsTheShortWindowsHonestlyEmpty() {
@@ -81,8 +88,8 @@ class ResourceHistoryScreenTest {
         ui.onNodeWithText("30 s ago").assertDoesNotExist()
         ui.onNodeWithText("5 min").performClick()
         ui.onNodeWithText("This server does not report live readings.").assertIsDisplayed()
-        ui.onNodeWithText("30 min").performClick()
-        ui.onNodeWithText("30 min ago").assertIsDisplayed()
+        ui.onNodeWithText("1 hr").performClick()
+        ui.onNodeWithText("1 hr ago").assertIsDisplayed()
         ui.onNodeWithText("This server does not report live readings.").assertDoesNotExist()
     }
 }

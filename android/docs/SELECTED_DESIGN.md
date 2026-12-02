@@ -21,7 +21,7 @@ On Android 12+, dock and lead repaint the matching wallpaper region with 24dp / 
 
 ## Data and permissions
 
-Resources and remote sessions use the recorded `/api/stats` snapshot; no prototype telemetry is used outside the labelled existing offline demo. Processes are labelled as reported, since the server returns a bounded list. CPU history retains the actual supported 30-minute window and missing-sample gaps.
+Resources and remote sessions use the recorded `/api/stats` snapshot; no prototype telemetry is used outside the labelled existing offline demo. Processes are labelled as reported, since the server returns a bounded list. Recorded history uses the server's three-day retention with 1, 6, 24 and 72 hour windows for CPU, memory, network and disk series; missing samples stay gaps.
 
 The backup card reads the server's setup and backup endpoints only in an administration session. It shows configured time and server timezone, and explicitly says the next run time is not reported. It never invents “tomorrow” using the phone's clock. Last success is distinct from explicit archive verification. Missing, disabled, loading and failed reads retain written states.
 

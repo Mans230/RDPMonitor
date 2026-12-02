@@ -10,7 +10,7 @@ Only bottom navigation uses glass: a centered capsule, translucent surface, fine
 
 ## Real workflows
 
-Overview contains only CPU, memory, storage, CPU/RAM recorded history, server uptime and latest backup health. The existing 30-minute history window and missing-data semantics remain. It does not include the prototype's scheduled-work or session fixtures.
+Overview shows CPU, memory, storage, per-core CPU, frequency, steal, swap, disk I/O, reported process count, RDP addresses, network rates and recorded history. It does not include the prototype's scheduled-work or session fixtures.
 
 Backups groups schedule policy, sources, archives and latest-run health in frames. Draft enable/mode/time edits go through the existing setup/prepare/confirm action; validation matches the server's HH:MM and 1-168 hour limits. Source selection must be reviewed and saved before a manual backup can use the new selection. Manual backup still uses configured sources. The updated suite advertises a retention capability and validates a 1-1000 local-copy maximum in the same atomic policy save. The app omits the retention field on older servers and keeps the control read-only until their suite is updated. The review warns that lowering the maximum can prune older archives during future backups. Archive bytes, last-run files, current archive count, retention maximum and archive last-modified/device-time labels remain distinct. Unknown values are not fabricated.
 

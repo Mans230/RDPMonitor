@@ -110,6 +110,11 @@ available as a fallback and is required for administration.
   **Refresh cached readings** rereads this device’s cache without contacting
   the servers. Select a card to reconnect to that server.
 - Native overview: CPU, memory, disks, rates, sessions, and bounded history chart.
+- Native overview: CPU, memory, disks, rates, sessions, per-core CPU, frequency,
+  steal, swap, disk I/O, RDP addresses and three-day history (1/6/24/72 h).
+- Network and process detail: per-adapter rates/errors/drops/status, bounded
+  process user/status/IO rows, and recorded CPU/RAM/network/disk series where
+  missing samples stay gaps.
 - Native bandwidth preview: daily totals, download/upload and quota accounting.
 - Activity and process views; grouped Protection, Backups, RDP access, Cloud,
   Commands, Updates and Access workflow outlines.

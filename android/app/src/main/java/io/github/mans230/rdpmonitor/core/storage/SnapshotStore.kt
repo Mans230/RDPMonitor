@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import io.github.mans230.rdpmonitor.core.model.DiskRow
+import io.github.mans230.rdpmonitor.core.model.HISTORY_RETENTION_SECONDS
 import io.github.mans230.rdpmonitor.core.model.ProcessRow
 import io.github.mans230.rdpmonitor.core.model.ResourcePoint
 import io.github.mans230.rdpmonitor.core.model.ServerProfile
@@ -136,7 +137,7 @@ internal fun boundedCache(profile: ServerProfile, snapshot: Snapshot): CachedSna
         CachedProcess(it.pid, it.name.take(MAX_CACHED_NAME_CHARS), it.cpu.percent(), it.memoryBytes.amount())
     },
     history = snapshot.history.takeLast(MAX_CACHED_HISTORY).map {
-        CachedPoint(it.secondsAgo.coerceIn(0, 86_400), it.cpu.percent(), it.ram.percent())
+        CachedPoint(it.secondsAgo.coerceIn(0, HISTORY_RETENTION_SECONDS), it.cpu.percent(), it.ram.percent())
     },
     capturedAt = snapshot.capturedAt.takeIf { it > 0 } ?: System.currentTimeMillis(),
 )
