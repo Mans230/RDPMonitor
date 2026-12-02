@@ -1,3 +1,23 @@
+# P1 capability stack validation — 2026-12-02
+
+Integrated branch: `p1-integration`, stacked on `p0-integration` (PR #63).
+
+- `:app:assembleDebug :app:testDebugUnitTest :app:lintDebug`: BUILD SUCCESSFUL.
+- Android JVM suite: 222 tests, 0 failures, 0 errors.
+- Android lint: 0 errors, 88 advisory warnings.
+- Focused server tests: 31 passed (`test_screenshot_endpoint`,
+  `test_mobile_pairing`, `test_alert_status_projection`).
+- Included slices: fleet overview, home-screen widget/Quick Settings, alert
+  rules/quiet hours/history, full telemetry and 3-day history, admin screenshot
+  and hardening view, localization/adaptive launcher icon.
+- App lock (`feat/p1-applock`, commit `6e318a1`) is **not** in this integration:
+  its Compose journey tests hang in Robolectric's biometric prompt and require
+  device acceptance.
+
+Not verified: physical device, real biometrics/Passkey/Tailscale, widget/tile
+host behavior, real screenshot capture, notification timing, and CI/release
+signing. No production deployment or host action was performed.
+
 # P0 integration validation — 2026-12-01
 
 Integrated branch: `p0-integration`, based on `origin/liquid` (0.12.1).
