@@ -40,7 +40,7 @@ internal class ShortCodePairing(
 
 class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
     .followRedirects(false).followSslRedirects(false).readTimeout(330, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS).build()) {
-    private data class Reply(val status: Int, val body: String, val cookies: List<String>)
+    private data class Reply(val status: Int, val body: String, val cookies: List<String>, val bytes: ByteArray? = null)
     private fun builder(origin: String, path: String, session: AppSession?, mutation: Boolean = false): Request.Builder {
         val canonical = PrivateOrigin.parse(origin)
         require(path.startsWith("/api/") || path == "/health")
@@ -55,7 +55,8 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         return builder
     }
 
-    private fun request(origin: String, path: String, body: JsonObject? = null, session: AppSession? = null): Reply {
+    private fun request(origin: String, path: String, body: JsonObject? = null, session: AppSession? = null,
+        binary: Boolean = false): Reply {
         val request = builder(origin, path, session, mutation = body != null)
         body?.let { request.post(it.toString().toRequestBody("application/json".toMediaType())) }
         val call = client.newCall(request.build())
@@ -64,7 +65,7 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         } else if (path.startsWith("/api/diag") || path == "/api/setup") {
             call.timeout().timeout(180, TimeUnit.SECONDS)
         }
-        return call.execute().use(::readReply)
+        return call.execute().use { if (binary) readBinaryReply(it) else readReply(it) }
     }
 
     private fun readReply(response: Response): Reply {
@@ -79,6 +80,22 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
             }
         }
         return Reply(response.code, output.toString("UTF-8"), response.headers.values("Set-Cookie"))
+    }
+
+    private fun readBinaryReply(response: Response): Reply {
+        val output = ByteArrayOutputStream()
+        response.body?.byteStream()?.use { stream ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                // Same bound as readReply; the endpoint's declared PNG cap fits inside it.
+                require(output.size() + count <= 2 * 1024 * 1024) { "Server response is too large." }
+                output.write(buffer, 0, count)
+            }
+        }
+        val bytes = output.toByteArray()
+        return Reply(response.code, "", response.headers.values("Set-Cookie"), bytes)
     }
 
     private suspend fun shortCodeRequest(origin: String, path: String, body: JsonObject): Reply =
@@ -257,13 +274,19 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         }
     }
 
-    suspend fun resourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot): DataResult<List<ResourcePoint>> = safe {
-        val reply = request(profile.origin, "/api/history", session = session)
-        when (reply.status) {
-            401 -> DataResult.SignInRequired
-            200 -> DataResult.Ready(SnapshotDecoder.withHistory(sample, reply.body).history)
-            else -> DataResult.Failed("Resource history is unavailable.")
+    /**
+     * Requests the server's full three-day retention once, then only points newer than [since] on later refreshes.
+     * The response is decoded against the same server sample time so a phone clock offset cannot move the series.
+     */
+    suspend fun resourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot,
+        since: Double? = null): DataResult<ResourceHistoryBatch> = safe {
+        val query = buildString {
+            append("?hours=").append(HISTORY_RETENTION_SECONDS / 3_600)
+            if (since != null) append("&since=").append(String.format(java.util.Locale.US, "%.3f", since))
         }
+        val reply = request(profile.origin, "/api/history$query", session = session)
+        if (reply.status == 200) DataResult.Ready(SnapshotDecoder.history(reply.body, sample.capturedAt))
+        else DataResult.Failed("Resource history is unavailable.")
     }
 
     suspend fun appHistory(profile: ServerProfile, session: AppSession, name: String): DataResult<List<AppHistoryPoint>> = safe {
@@ -462,6 +485,27 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
             200 -> DataResult.Ready(Json.parseToJsonElement(reply.body))
             else -> DataResult.Failed(runCatching { Json.parseToJsonElement(reply.body).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
                 ?: "Server could not load this section (${reply.status}). Retry.")
+        }
+    }
+
+    /** One bounded desktop capture in memory. Never cached to disk, never logged. */
+    suspend fun screenshotBytes(profile: ServerProfile, session: AppSession): DataResult<ByteArray> = safe {
+        val reply = request(profile.origin, "/api/screenshot", session = session, binary = true)
+        val header = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+        when (reply.status) {
+            200 -> {
+                val bytes = reply.bytes
+                // The endpoint declares its own bound; the client re-checks so a hostile or
+                // upgraded server cannot stream unbounded data into memory.
+                if (bytes == null || bytes.size !in 8..2 * 1024 * 1024 || !bytes.copyOfRange(0, 8).contentEquals(header))
+                    DataResult.Failed("The server returned an invalid screen capture.")
+                else DataResult.Ready(bytes)
+            }
+            401 -> DataResult.SignInRequired
+            403 -> DataResult.Failed("Screen view requires administration access.")
+            else -> DataResult.Failed(("The server could not capture the screen." +
+                (runCatching { Json.parseToJsonElement(reply.body).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+                    ?.let { " $it" } ?: " It may be locked or missing Pillow.")))
         }
     }
     suspend fun action(profile: ServerProfile, session: AppSession, body: JsonObject): DataResult<JsonObject> = safe {

@@ -515,17 +515,26 @@ def sample_once():
                 info = p.info; name = info.get("name") or "?"
                 group = name.lower()
                 cpu_t = info.get("cpu_times"); mi = info.get("memory_info"); ioc = info.get("io_counters")
+                created = info.get("create_time")
+                prevt = proc_cpu_prev.get(p.pid)
+                io_read = getattr(ioc, "read_bytes", None) if ioc is not None else None
+                io_write = getattr(ioc, "write_bytes", None) if ioc is not None else None
+                io_rps = io_wps = None
+                if (prevt and now > prevt[1] and now - prevt[1] <= MAX_SAMPLE_AGE
+                        and io_read is not None and io_write is not None
+                        and prevt[3] is not None and prevt[4] is not None):
+                    # A reset or missing counter stays unknown; an unchanged counter is a measured zero rate.
+                    io_rps = max(0.0, (io_read - prevt[3]) / (now - prevt[1])) if io_read >= prevt[3] else None
+                    io_wps = max(0.0, (io_write - prevt[4]) / (now - prevt[1])) if io_write >= prevt[4] else None
                 cpu_now = 0.0
                 cpu_measured = False
                 if cpu_t:
                     cur = (cpu_t.user or 0) + (cpu_t.system or 0)
-                    prevt = proc_cpu_prev.get(p.pid)
-                    created = info.get("create_time")
                     if prevt and now > prevt[1]:
                         cpu_now = max(0.0, (cur - prevt[0]) / (now - prevt[1]) * 100.0)
                         cpu_measured = (created is not None and created == prevt[2]
                                         and now - prevt[1] <= MAX_SAMPLE_AGE and cur >= prevt[0])
-                    proc_cpu_prev[p.pid] = (cur, now, created)
+                    proc_cpu_prev[p.pid] = (cur, now, created, io_read, io_write)
                 working_set = getattr(mi, "rss", None)
                 if not cpu_measured or working_set is None:
                     incomplete_apps.add(group)
@@ -537,7 +546,9 @@ def sample_once():
                 if len(a["pids"]) < 60: a["pids"].append(p.pid)
                 if len(procs_rows) < 400:
                     procs_rows.append({"pid": p.pid, "name": name, "user": info.get("username") or "",
-                                       "cpu": round(cpu_now, 1), "rss": rss, "status": info.get("status") or ""})
+                                       "cpu": round(cpu_now, 1), "rss": rss, "status": info.get("status") or "",
+                                       "io_rps": round(io_rps, 1) if io_rps is not None else None,
+                                       "io_wps": round(io_wps, 1) if io_wps is not None else None})
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
         if len(proc_cpu_prev) > 1200:
@@ -752,9 +763,50 @@ def act_start_program(path, args=""):
     except Exception as e:
         return False, repr(e)
 
+SCREENSHOT_MAX_BYTES = 3 * 1024 * 1024  # PNG response hard cap for /api/screenshot and the action.
+SCREENSHOT_MAX_PIXELS = 4096 * 2160     # Downscale ceiling so one capture cannot flood memory.
+
+def screenshot_png_bytes():
+    """Capture the interactive desktop into memory; never written to disk or logged.
+
+    Returns (png_bytes, error). A capture larger than SCREENSHOT_MAX_BYTES is
+    downscaled and re-encoded as PNG until it fits or three re-encodes have not
+    helped, then the capture fails rather than exceeding the endpoint bound.
+    Test hook: ``_screenshot_test_hook(image)`` replaces the live ImageGrab
+    grab so tests can drive large/empty/failing captures without a desktop.
+    """
+    try:
+        from PIL import Image
+        from PIL import ImageGrab
+    except ImportError:
+        return None, "pillow is required; install dependencies before starting"
+    try:
+        import io
+        hook = globals().get("_screenshot_test_hook")
+        img = hook() if callable(hook) else ImageGrab.grab(all_screens=True)
+        if img.width * img.height > SCREENSHOT_MAX_PIXELS:
+            ratio = (SCREENSHOT_MAX_PIXELS / (img.width * img.height)) ** 0.5
+            img = img.resize((max(1, int(img.width * ratio)), max(1, int(img.height * ratio))))
+        for _ in range(4):
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            if buf.tell() <= SCREENSHOT_MAX_BYTES:
+                return buf.getvalue(), None
+            img = img.resize((max(1, img.width * 7 // 10), max(1, img.height * 7 // 10)))
+        return None, "capture exceeded the size limit"
+    except Exception as e:
+        return None, "capture failed: %s" % type(e).__name__
+
 def act_screenshot():
+    """Journal-safe capture returning (png_bytes, error) without a server file path."""
+    audit("screenshot", "")
+    return screenshot_png_bytes()
+
+def act_screenshot_file():
+    """Legacy Telegram-style capture returning (file_path, error)."""
     audit("screenshot", "")
     try:
+        from PIL import Image
         from PIL import ImageGrab
     except ImportError:
         return None, "pillow is required; install dependencies before starting"
@@ -2201,7 +2253,31 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json(503, {"error": "Could not read network connections. Retry; elevated access may be required."})
         if u.path == "/api/history":
-            return self._json(200, {"points": HIST[-1500:], "rdpmon": rdpm_history()[-1500:]})
+            # HIST keeps three days of one-minute rows. Requests without a window keep the legacy 1500-row reply;
+            # the app asks for ?hours=72 once and then only rows newer than its newest timestamp.
+            query = parse_qs(u.query)
+            try:
+                hours = int((query.get("hours") or ["24"])[0])
+            except (TypeError, ValueError):
+                hours = 24
+            hours = max(1, min(72, hours))
+            points = HIST if "hours" in query else HIST[-1500:]
+            if "hours" in query:
+                cutoff = time.time() - hours * 3600
+                points = [point for point in points if point.get("t", 0) >= cutoff]
+            try:
+                since = float((query.get("since") or [""])[0])
+            except ValueError:
+                since = None
+            if since is not None:
+                points = [point for point in points if point.get("t", 0) > since]
+            if "hours" in query:
+                # Window requests only need the recorded series; the per-minute adapter map and legacy
+                # rdpmon rows are not read by the app and would inflate every refresh.
+                keys = ("t", "c", "r", "steal", "up", "down", "dr", "dw")
+                points = [{key: point.get(key) for key in keys} for point in points]
+            rdpmon = [] if ("hours" in query or since is not None) else rdpm_history()[-1500:]
+            return self._json(200, {"points": points[-4320:], "rdpmon": rdpmon})
         if u.path == "/api/security":
             cfg = {k: v for k, v in rdpm_config().items()
                    if not any(x in k.lower() for x in ("token", "secret", "password",
@@ -2280,6 +2356,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "invalid diagnostic"})
             ok, out = panel_request("diag", {"op": op, "arg": arg[:64]}, timeout=150)
             return self._json(200 if ok else 503, {"text": out} if ok else {"error": out})
+        if u.path == "/api/screenshot":
+            # Desktop pixels are sensitive: administration sessions only, one
+            # audited capture per request, answered in memory. `no-store` keeps
+            # every proxy and browser from retaining the image.
+            audit("screenshot", "endpoint")
+            data, err = screenshot_png_bytes()
+            if err:
+                return self._json(503, {"error": err})
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self._security_headers(); self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/api/audit":
             try:
                 with open(AUDIT_FILE, encoding="utf-8") as f:
@@ -2490,10 +2581,10 @@ class Handler(BaseHTTPRequestHandler):
                 ok, out = act_start_program(str(body.get("path", ""))[:300], str(body.get("args", ""))[:200])
                 return self._json(200, {"ok": ok, "out": out})
             if act == "screenshot":
-                fp, err = act_screenshot()
-                if err: return self._json(500, {"error": err})
-                with open(fp, "rb") as f: b64 = base64.b64encode(f.read()).decode()
-                return self._json(200, {"ok": True, "png": "data:image/png;base64," + b64, "path": fp})
+                data, err = act_screenshot()
+                if err: return self._json(500, {"error": err, "ok": False})
+                b64 = base64.b64encode(data).decode()
+                return self._json(200, {"ok": True, "png": "data:image/png;base64," + b64, "bytes": len(data)})
             if act == "backup_now":
                 ok, out = act_backup_now(); return self._json(200, {"ok": ok, "out": out})
             if act == "backup_gui":

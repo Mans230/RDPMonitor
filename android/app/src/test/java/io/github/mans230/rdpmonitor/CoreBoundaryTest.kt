@@ -69,7 +69,7 @@ class CoreBoundaryTest {
     }
     @Test fun realHistoryFiltersFutureAndOldSamplesWithoutInventingReadings() {
         val snapshot = DemoData.snapshot(100_000)
-        val updated = SnapshotDecoder.withHistory(snapshot, """{"points":[{"t":100,"c":0,"r":null},{"t":90,"c":null,"r":50},{"t":200,"c":99},{"t":-90000,"c":99}]}""")
+        val updated = SnapshotDecoder.withHistory(snapshot, """{"points":[{"t":100,"c":0,"r":null},{"t":90,"c":null,"r":50},{"t":200,"c":99},{"t":-900000,"c":99}]}""")
         assertEquals(2, updated.history.size)
         assertEquals(10, updated.history.first().secondsAgo)
         assertNull(updated.history.first().cpu)
@@ -80,5 +80,14 @@ class CoreBoundaryTest {
         assertEquals(43_200, morning.history.single().secondsAgo)
         assertEquals(42.0, morning.history.single().ram!!, 0.0)
         assertTrue(gap.history.any { it.cpu == null && it.ram == null })
+        // The server retains exactly three days; the boundary is kept and one second older is not.
+        val oldest = SnapshotDecoder.withHistory(snapshot,
+            """{"points":[{"t":-259100,"c":3,"down":0,"up":5,"dr":0,"dw":2}]}""")
+        assertEquals(259_200, oldest.history.single().secondsAgo)
+        assertEquals(0.0, oldest.history.single().downloadBps!!, 0.0)
+        assertEquals(5.0, oldest.history.single().uploadBps!!, 0.0)
+        assertEquals(0.0, oldest.history.single().diskReadBps!!, 0.0)
+        assertEquals(2.0, oldest.history.single().diskWriteBps!!, 0.0)
+        assertTrue(SnapshotDecoder.withHistory(snapshot, """{"points":[{"t":-259101,"c":3}]}""").history.isEmpty())
     }
 }

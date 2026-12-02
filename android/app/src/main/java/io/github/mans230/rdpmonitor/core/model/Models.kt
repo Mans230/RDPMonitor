@@ -12,7 +12,29 @@ data class AppSession(val profileId: String, val origin: String, val cookie: Str
                       val scope: String = "monitoring:read")
 
 data class AppHistoryPoint(val capturedAt: Long, val cpu: Double?, val memoryBytes: Long?)
-data class ResourcePoint(val secondsAgo: Int, val cpu: Double?, val ram: Double?)
+
+/** The server retains three days of one-minute resource samples; windows must not claim more. */
+const val HISTORY_RETENTION_SECONDS = 259_200
+
+/** Consecutive one-minute samples further apart than this are separated by an explicit gap, never a zero. */
+const val HISTORY_GAP_SECONDS = 90
+
+/**
+ * One recorded sample, oldest data expressed as an age relative to the snapshot. The server records CPU, memory,
+ * steal, whole-host network and whole-host disk rates in the same row; an omitted field stays null. A point whose
+ * every metric is null is the explicit gap marker inserted where the sampler missed minutes.
+ */
+data class ResourcePoint(val secondsAgo: Int, val cpu: Double?, val ram: Double?,
+                         val downloadBps: Double? = null, val uploadBps: Double? = null,
+                         val stealPercent: Double? = null, val diskReadBps: Double? = null,
+                         val diskWriteBps: Double? = null)
+
+fun ResourcePoint.isGap(): Boolean = cpu == null && ram == null && downloadBps == null && uploadBps == null &&
+    stealPercent == null && diskReadBps == null && diskWriteBps == null
+
+/** One /api/history request: decoded points plus the newest server timestamp for incremental refreshes. */
+data class ResourceHistoryBatch(val points: List<ResourcePoint>, val latestAt: Double?)
+
 data class NetworkInterval(val startAt: Long, val endAt: Long, val seconds: Double,
                            val downloadBytes: Long, val uploadBytes: Long) {
     val downloadBps get() = downloadBytes / seconds
@@ -33,7 +55,23 @@ data class NetworkTelemetry(val sampledAt: Long?, val asOf: Long?, val status: N
     }
 }
 
-data class ProcessRow(val pid: Int, val name: String, val cpu: Double?, val memoryBytes: Long?)
+/**
+ * A bounded server process row. [cpu] is divided by logical cores so every CPU reading is a share of host capacity.
+ * [user], [status] and per-process IO are optional: older servers omit them and they must stay null, not zero.
+ */
+data class ProcessRow(val pid: Int, val name: String, val cpu: Double?, val memoryBytes: Long?,
+                      val user: String? = null, val status: String? = null,
+                      val readBps: Double? = null, val writeBps: Double? = null)
+
+/** One network adapter from /api/stats "nics" merged with its measured "nic_rate" delta. */
+data class NetworkAdapter(val name: String, val downloadBps: Double?, val uploadBps: Double?,
+                          val errorsIn: Long?, val errorsOut: Long?, val dropsIn: Long?, val dropsOut: Long?,
+                          val isUp: Boolean?, val speedMbps: Long?, val addresses: List<String>,
+                          val receivedBytes: Long?, val sentBytes: Long?, val countersReset: Boolean = false) {
+    val errorTotal get() = errorsIn?.let { incoming -> errorsOut?.let { outgoing -> incoming + outgoing } }
+    val dropTotal get() = dropsIn?.let { incoming -> dropsOut?.let { outgoing -> incoming + outgoing } }
+}
+
 /**
  * One executable group from /api/stats "apps", where the server combines every process sharing a name.
  * [cpu] is divided by server core count exactly like [ProcessRow.cpu], so both screens read as a share of total capacity.
@@ -51,7 +89,12 @@ data class Snapshot(val host: String, val cpu: Double?, val ram: Double?, val ra
                     val cores: Int? = null, val remoteSessions: List<RemoteSession> = emptyList(),
                     val apps: List<AppGroup>? = null, val processCount: Int? = null,
                     val network: NetworkTelemetry? = null, val liveHistory: List<ResourcePoint> = emptyList(),
-                    val stale: Boolean = false, val sampleAgeSeconds: Double? = null)
+                    val perCore: List<Double?>? = null, val cpuFrequencyMhz: Double? = null,
+                    val cpuFrequencyMaxMhz: Double? = null, val stealPercent: Double? = null,
+                    val swapTotalBytes: Long? = null, val swapUsedBytes: Long? = null,
+                    val swapPercent: Double? = null, val diskReadBps: Double? = null,
+                    val diskWriteBps: Double? = null, val adapters: List<NetworkAdapter>? = null,
+                    val rdpIps: List<String>? = null, val networkError: String? = null, val stale: Boolean = false, val sampleAgeSeconds: Double? = null)
 data class TrafficDay(val label: String, val downloadBytes: Long, val uploadBytes: Long) {
     val totalBytes get() = downloadBytes + uploadBytes
 }

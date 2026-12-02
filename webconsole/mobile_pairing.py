@@ -18,7 +18,8 @@ READ_PATHS = frozenset(('/api/session', '/api/stats', '/api/history', '/api/apps
 MANAGE_PATHS = READ_PATHS | frozenset(('/api/bandwidth/connections', '/api/security', '/api/proc',
     '/api/sysinfo', '/api/netstat', '/api/services', '/api/backup', '/api/suite-update',
     '/api/setup', '/api/setup/jobs', '/api/setup/browse', '/api/rdp', '/api/settings',
-    '/api/traps', '/api/automation', '/api/users', '/api/diag', '/api/audit', '/api/usage'))
+    '/api/traps', '/api/automation', '/api/users', '/api/diag', '/api/audit', '/api/usage',
+    '/api/screenshot'))
 
 
 class PairingError(ValueError):

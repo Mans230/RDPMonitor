@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import io.github.mans230.rdpmonitor.core.model.DiskRow
+import io.github.mans230.rdpmonitor.core.model.HISTORY_RETENTION_SECONDS
 import io.github.mans230.rdpmonitor.core.model.ProcessRow
 import io.github.mans230.rdpmonitor.core.model.ResourcePoint
 import io.github.mans230.rdpmonitor.core.model.ServerProfile
@@ -136,7 +137,7 @@ internal fun boundedCache(profile: ServerProfile, snapshot: Snapshot): CachedSna
         CachedProcess(it.pid, it.name.take(MAX_CACHED_NAME_CHARS), it.cpu.percent(), it.memoryBytes.amount())
     },
     history = snapshot.history.takeLast(MAX_CACHED_HISTORY).map {
-        CachedPoint(it.secondsAgo.coerceIn(0, 86_400), it.cpu.percent(), it.ram.percent())
+        CachedPoint(it.secondsAgo.coerceIn(0, HISTORY_RETENTION_SECONDS), it.cpu.percent(), it.ram.percent())
     },
     capturedAt = snapshot.capturedAt.takeIf { it > 0 } ?: System.currentTimeMillis(),
 )
@@ -152,18 +153,21 @@ class SnapshotStore internal constructor(context: Context, private val cipher: S
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-    private val namespace: String get() {
-        val owner = appContext.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
-            .getString("connector_owner", "private") ?: "private"
+    private val owner get() = appContext.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
+        .getString("connector_owner", "private") ?: "private"
+
+    private fun namespace(owner: String): String {
         return if (owner == "private") "" else "." + MessageDigest.getInstance("SHA-256")
             .digest(owner.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
-    private val snapshots get() =
+    private fun snapshots(namespace: String) =
         appContext.getSharedPreferences("encrypted_snapshots$namespace", Context.MODE_PRIVATE)
 
     private fun key(profileId: String) = "snapshot:$profileId"
-    private fun aad(profileId: String, origin: String) = "last-snapshot:$namespace|$profileId|$origin".toByteArray()
+    // Legacy entries without an authenticated namespace are not accepted.
+    private fun aad(namespace: String, profile: ServerProfile) =
+        "last-snapshot:v2:$namespace|${profile.id}|${profile.origin}".toByteArray()
 
     fun save(profile: ServerProfile, snapshot: Snapshot) {
         val bounded = boundedCache(profile, snapshot)
@@ -174,31 +178,35 @@ class SnapshotStore internal constructor(context: Context, private val cipher: S
                 json.encodeToString(CachedEnvelope(snapshot = bounded.copy(history = emptyList(), processes = bounded.processes.take(10))))
             }.getOrNull() ?: return
         }
+        val namespace = namespace(owner)
         if (encoded.length > MAX_CACHED_CHARS) return
         val sealed = runCatching {
-            cipher.encrypt(aad(profile.id, profile.origin), encoded.toByteArray(Charsets.UTF_8))
+            cipher.encrypt(aad(namespace, profile), encoded.toByteArray(Charsets.UTF_8))
         }.getOrNull() ?: return // No keystore, no cache: never fall back to plaintext.
-        snapshots.edit().putString(key(profile.id), Base64.encodeToString(sealed, Base64.NO_WRAP)).commit()
+        snapshots(namespace).edit().putString(key(profile.id), Base64.encodeToString(sealed, Base64.NO_WRAP)).commit()
     }
 
-    fun load(profile: ServerProfile): Snapshot? {
+    fun load(profile: ServerProfile): Snapshot? = loadCached(profile, owner, clearInvalid = true)?.toSnapshot()
+
+    // Fleet reads on a background dispatcher. A rejected entry must not delete a newer write.
+    internal fun loadCached(profile: ServerProfile, owner: String, clearInvalid: Boolean = false): CachedSnapshot? {
+        val namespace = namespace(owner)
+        val prefs = snapshots(namespace)
         val name = key(profile.id)
-        val encoded = snapshots.getString(name, null) ?: return null
+        val encoded = prefs.getString(name, null) ?: return null
+        fun reject(): CachedSnapshot? {
+            if (clearInvalid) prefs.edit().remove(name).commit()
+            return null
+        }
         val plaintext = runCatching {
-            cipher.decrypt(aad(profile.id, profile.origin), Base64.decode(encoded, Base64.NO_WRAP))
-        }.getOrElse {
-            snapshots.edit().remove(name).commit()
-            return null
-        }
+            cipher.decrypt(aad(namespace, profile), Base64.decode(encoded, Base64.NO_WRAP))
+        }.getOrElse { return reject() }
         val cached = runCatching { json.decodeFromString<CachedEnvelope>(plaintext.toString(Charsets.UTF_8)) }
-            .getOrNull()?.snapshot ?: run { snapshots.edit().remove(name).commit(); return null }
-        if (cached.profileId != profile.id || cached.origin != profile.origin || cached.capturedAt <= 0) {
-            snapshots.edit().remove(name).commit()
-            return null
-        }
-        return cached.toSnapshot()
+            .getOrNull()?.snapshot ?: return reject()
+        if (cached.profileId != profile.id || cached.origin != profile.origin || cached.capturedAt <= 0) return reject()
+        return cached
     }
 
-    fun clear(profileId: String) { snapshots.edit().remove(key(profileId)).commit() }
-    fun clearAll() { snapshots.edit().clear().commit() }
+    fun clear(profileId: String) { snapshots(namespace(owner)).edit().remove(key(profileId)).commit() }
+    fun clearAll() { snapshots(namespace(owner)).edit().clear().commit() }
 }

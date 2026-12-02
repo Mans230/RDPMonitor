@@ -586,6 +586,9 @@
    ```
    sendPhoto
    ```
+   The panel serves the same capture in memory via `GET /api/screenshot`
+   (administration scope, `Cache-Control: no-store`, PNG bounded at 3 MB;
+   nothing is written to the screenshots folder or logged).
 
 **Effect:** A PNG of the current screen is sent.
 **Output:** The image, or a failure notice.

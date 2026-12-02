@@ -29,7 +29,7 @@ class ManagementBoundaryTest {
     }
     @Test fun monitoringScopeRequestsOnlyReadAllowListedDocuments() {
         val readPaths = setOf("/api/session", "/api/stats", "/api/history", "/api/apps/history", "/api/apps/icon", "/api/bandwidth/usage", "/api/docs")
-        Feature.entries.forEach { feature ->
+        Feature.entries.filterNot { it in setOf(Feature.Screen, Feature.Hardening) }.forEach { feature ->
             val monitoring = ToolCatalog.documentsFor(feature, administration = false).map { it.second }
             monitoring.forEach { path ->
                 assertTrue("$feature requested $path outside the monitoring allow-list", path.substringBefore('?') in readPaths)
@@ -55,8 +55,9 @@ class ManagementBoundaryTest {
     }
     @Test fun sectionsHaveDataOrContextualOperationsAndUpdateUsesSupportedApplyOperation() {
         Feature.entries.forEach { feature ->
-            // These views consume the live Snapshot or the diagnostic request selected by the user.
-            assertTrue(ToolCatalog.documents(feature).isNotEmpty() || feature in setOf(Feature.Processes, Feature.History, Feature.Diagnostics) ||
+            // These views consume the live Snapshot, the diagnostic request selected by the user,
+            // or their own typed request (screenshot bytes, hardening diagnostics).
+            assertTrue(ToolCatalog.documents(feature).isNotEmpty() || feature in setOf(Feature.Processes, Feature.History, Feature.Diagnostics, Feature.Screen, Feature.Hardening) ||
                 feature == Feature.Maintenance && ToolCatalog.tools(feature).isNotEmpty())
         }
         // Operation history belongs to Activity; maintenance owns cleanup, logs/files and power.

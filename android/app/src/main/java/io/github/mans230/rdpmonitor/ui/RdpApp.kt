@@ -1,4 +1,4 @@
-﻿package io.github.mans230.rdpmonitor.ui
+package io.github.mans230.rdpmonitor.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.LocalIndication
@@ -30,18 +30,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import io.github.mans230.rdpmonitor.*
+import io.github.mans230.rdpmonitor.R
 import io.github.mans230.rdpmonitor.alerting.AlertsScreen
 import io.github.mans230.rdpmonitor.data.DemoData
 import io.github.mans230.rdpmonitor.feature.activity.ActivityScreen
 import io.github.mans230.rdpmonitor.feature.bandwidth.BandwidthScreen
 import io.github.mans230.rdpmonitor.feature.connect.ConnectScreen
 import io.github.mans230.rdpmonitor.feature.files.ServerFilesScreen
+import io.github.mans230.rdpmonitor.feature.fleet.*
 import io.github.mans230.rdpmonitor.feature.more.*
 import io.github.mans230.rdpmonitor.feature.overview.*
 import io.github.mans230.rdpmonitor.ui.components.*
@@ -54,6 +57,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
     val appearance = appearanceAction()
     val snapshot = state.snapshot
+    val isFleet = workspaceContent == null && state.destination == Destination.Fleet
     val samplesPaused by produceState(false, state.selected?.id, snapshot?.capturedAt, state.connected, state.demo) {
         value = false
         if (snapshot != null && state.connected && !state.demo) {
@@ -63,15 +67,16 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     }
     val serverWorkspace = LocalServerWorkspace.current
     val connections = { if (serverWorkspace != null && !state.demo) serverWorkspace() else model.connectScreen() }
-    if (workspaceContent == null && (state.connectionScreen || snapshot == null && !showShell)) {
+    if (workspaceContent == null && (state.connectionScreen || snapshot == null && !showShell && !isFleet)) {
         BackHandler(enabled = snapshot != null && state.connectionScreen) { model.closeConnections() }
         Surface(color = Color.Transparent) { ConnectScreen(state, model, openBrowser) }
         return
     }
     val selected = detail?.let { name -> Feature.entries.firstOrNull { it.name == name } }
     val back = rootBack(detail != null, state.destination)
+    val backDestination = if (isFleet) Destination.More else Destination.Overview
     BackHandler(enabled = workspaceContent == null && back != RootBack.System) {
-        if (back == RootBack.Tools) detail = null else model.destination(Destination.Overview)
+        if (back == RootBack.Tools) detail = null else model.destination(backDestination)
     }
     val route = "${state.selected?.id}:${state.destination}:$detail:$workspaceKey"
     val scroll = rememberSaveable(route, saver = LazyListState.Saver) { LazyListState() }
@@ -80,6 +85,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     val directory: @Composable () -> Unit = {
         MoreScreen(open, { detail = null; connections() },
             { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles,
+            onFleet = { detail = null; model.destination(Destination.Fleet) },
             onAlerts = { detail = "PhoneAlerts" },
             administration = state.administration)
     }
@@ -100,9 +106,18 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     val backAction: (() -> Unit)? = when {
         workspaceContent != null -> { { workspaceBack?.invoke() ?: onNavigate() } }
         back == RootBack.Tools -> { { detail = null } }
-        back == RootBack.Overview -> { { model.destination(Destination.Overview) } }
+        back == RootBack.Overview -> { { model.destination(backDestination) } }
         else -> null
     }
+    val fleetOwner = if (isFleet && !state.demo) model.fleetOwner() else null
+    var fleetRefresh by remember(isFleet, fleetOwner) { mutableIntStateOf(0) }
+    var cards by remember(fleetOwner, state.profiles, state.selected, state.connected, fleetRefresh) {
+        mutableStateOf<List<FleetCardData>?>(null)
+    }
+    LaunchedEffect(fleetOwner, state.profiles, state.selected, state.connected, fleetRefresh) {
+        if (fleetOwner != null) cards = model.loadFleet(fleetOwner)
+    }
+    val fleetNow = if (isFleet) fleetClock(cards) else 0L
     Scaffold(containerColor = Color.Transparent, contentColor = Signal, bottomBar = {
         Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).testTag("section-navigation"), contentAlignment = Alignment.Center) {
             FunctionDock(if (workspaceContent != null) null else selected, if (workspaceContent != null) Destination.More else state.destination,
@@ -115,6 +130,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
             val scrollingInk by animateFloatAsState(if (scroll.isScrollInProgress && LocalMotionEnabled.current) .32f else 0f, if (LocalMotionEnabled.current) tween(140) else snap(), label = "Scroll edge")
             val edgeInk = Signal
             val edge = if (maxWidth < 351.dp) 16.dp else 24.dp
+            val columns = if (isFleet) fleetColumns(maxWidth.coerceAtMost(1104.dp) - edge * 2, LocalDensity.current.fontScale) else 1
             LazyColumn(Modifier.align(Alignment.TopCenter).widthIn(max = 1104.dp).fillMaxHeight().testTag("app-content").drawWithContent {
                     drawContent()
                     if (scroll.canScrollBackward) drawRect(edgeInk.copy(alpha = scrollingInk), size = Size(size.width, 1.dp.toPx()))
@@ -123,37 +139,49 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ShellTopBar(
-                            name = if (workspaceContent != null) null else state.selected?.name ?: snapshot?.host ?: "No server connected",
+                            name = if (workspaceContent != null || isFleet) null else state.selected?.name ?: snapshot?.host
+                                ?: stringResource(R.string.no_server_connected),
                             status = status, caption = caption,
                             onServers = { detail = null; connections() }, serverEnabled = !state.busy && !state.actionBusy,
                             onBack = backAction,
                             onAccount = if (workspaceContent != null) LocalAppAccount.current else null,
                             accountEnabled = !state.busy && !state.actionBusy,
-                            onRefresh = if (state.demo) null else refreshAll, refreshEnabled = state.connected)
+                            onRefresh = if (state.demo || isFleet) null else refreshAll, refreshEnabled = state.connected)
                     shellPageTitle(selected, state.destination)?.let { PageTitle(it, "") }
                     }
+                }
+                if (isFleet) {
+                    fleetContent(cards, fleetOwner != null, state.demo, columns, fleetNow, state.selected, state.connected,
+                        unreachable = !state.busy && (state.readingsStale || !state.connected && state.message != null),
+                        enabled = !state.busy && !state.actionBusy, onRefresh = { fleetRefresh++ }, onConnections = connections,
+                        onSelect = { profile -> model.destination(Destination.Overview); model.connectSaved(profile) })
+                    return@LazyColumn
                 }
                 if (snapshot != null && !state.demo && (!state.connected || state.readingsStale)) item {
                     StaleReadingBanner(state, onRetry = model::refresh, onSignIn = model::reconnect)
                 }
                 if (samplesPaused && state.connected && !state.readingsStale) item {
-                    Notice("The server is responding but has not sent a new monitoring sample in 15 seconds.", true)
+                    Notice(stringResource(R.string.notice_stale_samples), true)
                 }
                 state.message?.let { message -> item { Notice(message, true) } }
                 if (state.actionBusy || state.actionResult != null) item {
-                    CossTextButton(onClick = model::showOperation) { Text("${state.operationTitle} · ${if (state.actionBusy) "Running — view progress" else "Result ready"}") }
+                    CossTextButton(onClick = model::showOperation) {
+                    Text("${state.operationTitle} · ${if (state.actionBusy) stringResource(R.string.operation_running) else stringResource(R.string.operation_result_ready)}")
                 }
-                if (state.diagnostics.isNotEmpty()) item { CossTextButton(onClick = { open(Feature.Diagnostics) }) { Text("Diagnostic running · view status") } }
+                }
+                if (state.diagnostics.isNotEmpty()) item { CossTextButton(onClick = { open(Feature.Diagnostics) }) { Text(stringResource(R.string.diagnostic_running)) } }
                 item {
                     Column(pageMotion(route), verticalArrangement = Arrangement.spacedBy(PageStackGap)) {
                         if (workspaceContent != null) workspaceContent()
-                        else if (detail == "PhoneAlerts") AlertsScreen(state.selected, state.connected && !state.demo) { open(Feature.Settings) }
+                        else if (detail == "PhoneAlerts") key(state.selected?.id, state.selected?.origin, state.administration, state.connected, state.demo) {
+                            AlertsScreen(state.selected, state.connected && !state.demo, state.administration && !state.demo) { open(Feature.Settings) }
+                        }
                         else if (selected == null && state.destination == Destination.More) directory()
                         else if (selected == null && state.destination == Destination.Files) ServerFilesScreen(state, model)
                         else if (snapshot == null) {
-                            PageTitle("Server disconnected", "")
-                            Notice("Choose a saved server to reconnect. No readings are displayed.")
-                            CossOutlinedButton(onClick = connections) { Text("Server connections") }
+                            PageTitle(stringResource(R.string.page_server_disconnected), "")
+                            Notice(stringResource(R.string.disconnected_body))
+                            CossOutlinedButton(onClick = connections) { Text(stringResource(R.string.action_server_connections)) }
                         } else when (selected) {
                             Feature.Processes -> if (state.demo) ActivityScreen(snapshot, emptyList(), processesOnly = true) else LiveActivity(state, model, processesOnly = true)
                             Feature.History -> ResourceHistory(snapshot)
@@ -164,6 +192,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                                 Destination.Bandwidth -> if (state.demo) BandwidthScreen(DemoData.traffic, snapshot, openFiles) else LiveBandwidth(state, model, openBrowser, openFiles)
                                 Destination.Files -> ServerFilesScreen(state, model)
                                 Destination.Activity -> if (state.demo) ActivityScreen(snapshot, DemoData.incidents) else LiveActivity(state, model)
+                                Destination.Fleet -> Unit // Fleet owns the list above, even without a selected server.
                                 Destination.More -> {
                                     directory()
                                 }
@@ -192,15 +221,15 @@ import io.github.mans230.rdpmonitor.ui.theme.*
         } else staleReadingNotice(state.connected, state.snapshotFromCache, snapshot.capturedAt)
         Notice(message, true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CossTextButton(onClick = onRetry) { Text("Retry") }
-            if (!state.connected) CossTextButton(onClick = onSignIn) { Text("Sign in again") }
+            CossTextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+            if (!state.connected) CossTextButton(onClick = onSignIn) { Text(stringResource(R.string.action_sign_in_again)) }
         }
     }
 }
 
 /** Routes whose screen shows its own state notice instead of a heading; the shell names them once. */
-internal fun shellPageTitle(selected: Feature?, destination: Destination): String? =
-    if (selected == null && destination == Destination.Files) "Server files" else null
+@Composable internal fun shellPageTitle(selected: Feature?, destination: Destination): String? =
+    if (selected == null && destination == Destination.Files) stringResource(R.string.row_server_files) else null
 
 /** The documents a route owns; the single header refresh reloads exactly these. */
 internal fun sectionDocumentPaths(selected: Feature?, destination: Destination, administration: Boolean): List<String> = when {
@@ -219,7 +248,10 @@ internal fun sectionDocumentPaths(selected: Feature?, destination: Destination, 
     BoxWithConstraints {
         GlassSurface(Modifier.shadow(7.dp, RoundedCornerShape(38.dp)).graphicsLayer { scaleX = dockScale; scaleY = dockScale }, radius = 38.dp, blur = 18.dp) {
             BoxWithConstraints(Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(5.dp)) {
-                val labels = listOf("Overview", "Protection", "Backups", "Activity", "More")
+                val labels = listOf(
+                    stringResource(R.string.nav_overview), stringResource(R.string.nav_protection),
+                    stringResource(R.string.nav_backups), stringResource(R.string.nav_activity),
+                    stringResource(R.string.nav_more))
                 val features = listOf(null, Feature.Protection, Feature.Backups, null, null)
                 val activeIndex = when {
                     selected == null && destination == Destination.Overview -> 0

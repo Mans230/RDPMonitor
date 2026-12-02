@@ -105,12 +105,36 @@ available as a fallback and is required for administration.
 ## Implemented
 
 - Private server profiles, health checks, connection feedback and deletion.
+- **More > Fleet** shows saved servers in the current workspace, with cached
+  readings and available phone alert details for servers still signed in.
+  **Refresh cached readings** rereads this device’s cache without contacting
+  the servers. Select a card to reconnect to that server.
 - Native overview: CPU, memory, disks, rates, sessions, and bounded history chart.
+- Native overview: CPU, memory, disks, rates, sessions, per-core CPU, frequency,
+  steal, swap, disk I/O, RDP addresses and three-day history (1/6/24/72 h).
+- Network and process detail: per-adapter rates/errors/drops/status, bounded
+  process user/status/IO rows, and recorded CPU/RAM/network/disk series where
+  missing samples stay gaps.
 - Native bandwidth preview: daily totals, download/upload and quota accounting.
 - Activity and process views; grouped Protection, Backups, RDP access, Cloud,
   Commands, Updates and Access workflow outlines.
 - Foreground-only polling and retention of previous readings on refresh failure.
+- Home-screen widget and Quick Settings tile show the selected server's encrypted
+  last cached CPU, RAM and highest disk usage. They never fetch readings; the
+  timestamp and connection-unknown/stale label distinguish cached data from live
+  status. Android controls widget update timing.
 - Keystore-encrypted native session storage and a tested PKCE callback boundary.
+- **More → Alerts** shows server thresholds, per-phone delivery rules and bounded
+  notification history. Monitoring grants can review rules; administration is
+  required to change them. See [alert rules and mute precedence](../docs/RESOURCE-NOTIFICATIONS.md#phone-alert-status-endpoint).
+- Administration-only **Screen view** (More): requests a bounded desktop capture
+  from `GET /api/screenshot`, shows it with refresh, loading, failure and
+  no-permission states, and keeps pixels in memory only — never on disk or in
+  logs. Requires a server that includes the endpoint.
+- Administration-only **RDP hardening** (More): renders the read-only
+  `/api/diag?op=harden` report as NLA, account-lockout and administrator-account
+  posture with explicit unknown and error states, plus fix guidance. The page
+  applies no changes; fixes remain a reviewed server-side action.
 
 
 On Windows, run `python rdp_suite.py bridge-check` to check the private HTTPS
@@ -193,6 +217,7 @@ app/src/main/java/io/github/mans230/rdpmonitor/
   feature/overview/        resource monitoring
   feature/bandwidth/       traffic and quota preview
   feature/activity/        incidents and processes
+  feature/fleet/           saved servers and cached readings
   feature/more/            grouped workflows
   ui/                      navigation, shared chart/components and theme
 ```

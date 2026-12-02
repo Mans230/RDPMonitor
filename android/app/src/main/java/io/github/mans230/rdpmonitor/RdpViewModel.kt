@@ -1,9 +1,13 @@
 package io.github.mans230.rdpmonitor
 
 import android.app.Application
+import android.graphics.BitmapFactory
 import android.os.SystemClock
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.mans230.rdpmonitor.alerting.PhoneAlerts
 import io.github.mans230.rdpmonitor.core.model.*
 import io.github.mans230.rdpmonitor.core.network.PanelApi
 import io.github.mans230.rdpmonitor.core.network.ShortCodePairing
@@ -11,6 +15,9 @@ import io.github.mans230.rdpmonitor.core.security.*
 import io.github.mans230.rdpmonitor.core.storage.DeviceStore
 import io.github.mans230.rdpmonitor.core.storage.SnapshotStore
 import io.github.mans230.rdpmonitor.data.DemoData
+import io.github.mans230.rdpmonitor.feature.fleet.FleetAlerts
+import io.github.mans230.rdpmonitor.feature.fleet.FleetCardData
+import io.github.mans230.rdpmonitor.feature.fleet.fleetCards
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -18,8 +25,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import io.github.mans230.rdpmonitor.feature.more.Tool
+import io.github.mans230.rdpmonitor.surface.SurfaceCache
 
-enum class Destination(val title: String) { Overview("Overview"), Bandwidth("Bandwidth"), Activity("Activity"), Files("Files"), More("More") }
+enum class Destination(val title: String) { Overview("Overview"), Bandwidth("Bandwidth"), Activity("Activity"), Files("Files"), More("More"), Fleet("Fleet") }
 data class ToolReview(val tool: Tool, val payload: JsonObject, val profileId: String, val nonce: String, val createdAt: Long)
 data class AppState(val profiles: List<ServerProfile> = emptyList(), val selected: ServerProfile? = null,
     val demo: Boolean = false, val snapshot: Snapshot? = null, val destination: Destination = Destination.Overview,
@@ -32,21 +40,113 @@ data class AppState(val profiles: List<ServerProfile> = emptyList(), val selecte
     val diagnostics: Set<String> = emptySet(), val editingTool: Tool? = null, val formValues: Map<String, String> = emptyMap(),
     val diagnosticOp: String = "diagnose", val diagnosticArgument: String = "", val readingsStale: Boolean = false,
     val snapshotFromCache: Boolean = false, val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null,
+    val screen: ScreenState = ScreenState(), val hardening: HardeningState = HardeningState(),
     val connectPending: Boolean = false)
 
 /** A disconnected transport must retain no observations or selections from its former server. */
 internal fun AppState.disconnected(message: String? = null) = AppState(profiles = profiles, message = message)
+
+/**
+ * One in-memory screen capture lifecycle. Pixels live only here: no disk cache,
+ * no persisted copy, no placeholder image kept between versions.
+ */
+data class ScreenState(val loading: Boolean = false, val image: ImageBitmap? = null,
+    val capturedAt: Long? = null, val failure: String? = null) {
+    val denied: Boolean get() = failure?.startsWith("Screen view requires") == true
+}
+
+/** Hardening posture parsed from the read-only `/api/diag?op=harden` report. */
+data class HardeningCheck(val label: String, val status: HardeningStatus, val detail: String)
+enum class HardeningStatus { Pass, Fail, Warn, Unknown }
+data class HardeningState(val loading: Boolean = false, val checks: List<HardeningCheck> = emptyList(),
+    val guidance: List<String> = emptyList(), val error: String? = null, val reportUnavailable: Boolean = false)
+
+/**
+ * Projection of the localized plain-text `/harden` report into checks.
+ * Missing sections stay Unknown: the app never guesses a posture the server did not report.
+ */
+internal fun hardeningProjection(text: String): List<HardeningCheck> {
+    val lines = text.lines()
+    fun section(keyword: String) = lines.firstOrNull { keyword in it.lowercase() }?.trim()
+    fun answer(line: String?): String? {
+        line ?: return null
+        // Keep what follows the report label: after a colon when present, else the whole line.
+        return when (val colon = line.indexOf(':')) {
+            -1 -> line.trimStart('[', 'X', '!', 'W', 'A', 'R', 'N', 'O', 'K', ']', ' ')
+            else -> line.substring(colon + 1).trim()
+        }.take(160)
+    }
+    fun check(keyword: String, label: String, pass: Regex, fail: Regex?, warn: Regex?, unknownDetail: String): HardeningCheck {
+        val answerText = answer(section(keyword)) ?: return HardeningCheck(label, HardeningStatus.Unknown, unknownDetail)
+        val status = when {
+            answerText.isEmpty() -> HardeningStatus.Unknown
+            pass.containsMatchIn(answerText) -> HardeningStatus.Pass
+            warn != null && warn.containsMatchIn(answerText) -> HardeningStatus.Warn
+            fail != null && fail.containsMatchIn(answerText) -> HardeningStatus.Fail
+            else -> HardeningStatus.Unknown
+        }
+        return HardeningCheck(label, status, answerText)
+    }
+    // Numeric lockout thresholds override the keywords: 0 is a fail, any positive value is a pass.
+    val lockoutAnswer = answer(section("lock"))
+    val lockoutStatus = when {
+        lockoutAnswer == null || lockoutAnswer.isEmpty() -> HardeningStatus.Unknown
+        Regex("""\b0\b|disab|no limits""", RegexOption.IGNORE_CASE).containsMatchIn(lockoutAnswer) -> HardeningStatus.Fail
+        Regex("""\d*[1-9]\d*""").containsMatchIn(lockoutAnswer) -> HardeningStatus.Pass
+        else -> HardeningStatus.Unknown
+    }
+    val lockoutDetail = lockoutAnswer ?: "The report did not include a lockout threshold."
+    return listOf(
+        check("nla", "Network Level Authentication",
+            pass = Regex("""\b1\b|activ|enab""", RegexOption.IGNORE_CASE),
+            fail = Regex("""\b0\b|disab|off""", RegexOption.IGNORE_CASE),
+            warn = null,
+            unknownDetail = "The report did not include an NLA answer."),
+        HardeningCheck("Account lockout policy", lockoutStatus,
+            if (lockoutDetail.isEmpty()) "The report did not include a lockout threshold." else lockoutDetail),
+        check("administrat", "Administrator account",
+            pass = Regex("""renamed|not found|no default|OK""", RegexOption.IGNORE_CASE),
+            fail = null,
+            warn = Regex("""default name|original name|rename""", RegexOption.IGNORE_CASE),
+            unknownDetail = "The report did not include an administrator-name answer."))
+}
+
+/** Fix guidance mirroring /harden fix; shown instead of wiring an unreviewed mutation. */
+private val hardeningGuidance = listOf(
+    "NLA: run '/harden fix' on the server console or in the web panel to enable Network Level Authentication.",
+    "Lockout: '/harden fix' sets a lockout threshold of 10 failed attempts; choose your own policy with 'net accounts /lockoutthreshold:<n>'.",
+    "Administrator name: rename the built-in Administrator account in Windows (lusrmgr.msc) after checking nothing depends on the old name.",
+    "Each change requires a reviewed confirmation on the server; re-run the hardening report afterwards to verify.")
+
 internal fun savedConnectionScope(profile: ServerProfile, session: AppSession?, now: Long): String =
     session?.takeIf { it.profileId == profile.id && it.origin == profile.origin && it.expiresAt > now && it.scope in setOf("monitoring:read", "administration") }?.scope ?: "monitoring:read"
 
 internal fun shiftHistory(points: List<ResourcePoint>, from: Long, to: Long): List<ResourcePoint> {
     val delta = (to / 1000) - (from / 1000)
     if (delta == 0L) return points
-    if (delta < 0 || delta > 86_400) return emptyList()
+    if (delta < 0 || delta > HISTORY_RETENTION_SECONDS) return emptyList()
     return points.mapNotNull { point ->
         val age = point.secondsAgo + delta.toInt()
-        point.copy(secondsAgo = age).takeIf { age <= 86_400 }
+        point.copy(secondsAgo = age).takeIf { age <= HISTORY_RETENTION_SECONDS }
     }
+}
+
+/**
+ * Merges an incremental /api/history page into the recorded series. Existing gap markers are dropped and
+ * recalculated so a server restart or a long closed app still renders as a gap instead of a joined line.
+ */
+internal fun mergeHistory(existing: List<ResourcePoint>, incoming: List<ResourcePoint>): List<ResourcePoint> {
+    val ordered = (existing + incoming).filterNot { it.isGap() }
+        .filter { it.secondsAgo in 0..HISTORY_RETENTION_SECONDS }
+        .associateBy { it.secondsAgo }.values.sortedByDescending { it.secondsAgo }
+    val result = mutableListOf<ResourcePoint>()
+    ordered.forEach { point ->
+        val previous = result.lastOrNull()
+        if (previous != null && previous.secondsAgo - point.secondsAgo > HISTORY_GAP_SECONDS)
+            result.add(ResourcePoint(point.secondsAgo + 1, null, null))
+        result.add(point)
+    }
+    return result
 }
 
 /** Healthy foreground polling only: live pages read the server's two-second sampler, other pages idle at five. */
@@ -89,6 +189,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
     private var manualRefreshJob: Job? = null
     private var resourceHistoryJob: Job? = null
     private var historyProfileId: String? = null
+    private var historyLatestAt: Double? = null
     private var historyFetchedAt = 0L
     private var persistedProfileId: String? = null
     private var persistedAt = 0L
@@ -154,6 +255,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                         try {
                             store.session(result.value)
                             store.save(profile)
+                            SurfaceCache.select(getApplication(), profile)
                         } catch (error: Exception) {
                             api.logout(profile, result.value)
                             throw error
@@ -189,16 +291,18 @@ class RdpViewModel internal constructor(application: Application, private val ap
 
     fun preview() {
         if (_state.value.actionBusy) return
+        SurfaceCache.select(getApplication(), null)
         cancelPairing(); cancelPolling(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles(), demo = true, snapshot = DemoData.snapshot())
     }
     fun appIdentityChanged() {
         clearShortCodePairing()
+        SurfaceCache.select(getApplication(), null)
         appIcons.clear()
         iconUnavailable.clear()
         persistedProfileId = null; persistedAt = 0
-        historyProfileId = null; historyFetchedAt = 0
+        historyProfileId = null; historyLatestAt = null; historyFetchedAt = 0
         cancelPolling(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles())
@@ -274,6 +378,23 @@ class RdpViewModel internal constructor(application: Application, private val ap
         connect(owned.name, owned.origin)
     }
 
+    internal fun fleetOwner(): String? = store.accountOwner()
+
+    internal suspend fun loadFleet(owner: String): List<FleetCardData>? {
+        if (owner != store.accountOwner() || _state.value.demo) return null
+        val cards = withContext(Dispatchers.IO) {
+            fleetCards(store.profiles(owner), System.currentTimeMillis(),
+                sessionFor = { store.session(it.id, owner) },
+                snapshotFor = { snapshots.loadCached(it, owner) },
+                alertsFor = { profile ->
+                    val alerts = runCatching { PhoneAlerts.state(getApplication(), profile, owner) }.getOrNull()
+                    alerts?.let { FleetAlerts(it.book.activeSummary, it.book.lastSummary, it.mutedUntil) }
+                        ?.takeIf { it.active != null || it.lastIncident != null || it.mutedUntil > 0 }
+                })
+        }
+        return cards.takeIf { owner == store.accountOwner() && !_state.value.demo }
+    }
+
     fun connect(name: String, input: String, forcePair: Boolean = false) =
         connect(name, input, forcePair, browserOnly = false)
 
@@ -292,6 +413,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val profile = store.profiles().firstOrNull { it.origin == origin }?.copy(name = name.trim())
             ?: ServerProfile(name = name.trim(), origin = origin)
         store.save(profile)
+        SurfaceCache.select(getApplication(), profile)
         cancelPairing()
         cancelPolling()
         documentJob?.cancel(); documentGeneration++
@@ -439,6 +561,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         store.pendingUrl(null)
         val profile = store.profiles().firstOrNull { it.id == parsed.pending.profileId && it.origin == parsed.pending.origin }
             ?: run { _state.update { it.copy(message = "The server profile changed. Start sign-in again.") }; return }
+        SurfaceCache.select(getApplication(), profile)
         viewModelScope.launch {
             _state.update { it.copy(busy = true, selected = profile, demo = false, snapshot = null, connected = false, pairingCode = null, pairingUrl = null) }
             try {
@@ -522,6 +645,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val now = SystemClock.elapsedRealtime()
         if (!force && persistedProfileId == profile.id && now - persistedAt < 30_000L) return
         snapshots.save(profile, snapshot)
+        SurfaceCache.refresh(getApplication())
         persistedProfileId = profile.id
         persistedAt = now
     }
@@ -530,15 +654,26 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val now = SystemClock.elapsedRealtime()
         if (!historyRefreshDue(profile.id, historyProfileId, historyFetchedAt, now,
                 resourceHistoryJob?.isActive == true)) return
+        val since = if (historyProfileId == profile.id) historyLatestAt else null
+        historyLatestAt = since
         historyProfileId = profile.id
         historyFetchedAt = now
         resourceHistoryJob = viewModelScope.launch {
-            val result = api.resourceHistory(profile, session, sample)
+            val result = api.resourceHistory(profile, session, sample, since)
             if (result is DataResult.Ready && store.session(profile.id)?.cookie == session.cookie) {
+                val batch = result.value
                 _state.update { state ->
                     val current = state.snapshot
                     if (state.demo || state.selected?.id != profile.id || current == null) state
-                    else state.copy(snapshot = current.copy(history = shiftHistory(result.value, sample.capturedAt, current.capturedAt)))
+                    else {
+                        val incoming = shiftHistory(batch.points, sample.capturedAt, current.capturedAt)
+                        state.copy(snapshot = current.copy(history = mergeHistory(current.history, incoming)))
+                    }
+                }
+                historyLatestAt = when {
+                    batch.latestAt == null -> null
+                    since != null && batch.latestAt < since -> null // Server counters or clock restarted: refetch fully.
+                    else -> batch.latestAt
                 }
             }
         }
@@ -637,6 +772,62 @@ class RdpViewModel internal constructor(application: Application, private val ap
             } finally { if (_state.value.selected?.id == profile.id) _state.update { it.copy(diagnostics = it.diagnostics - path) } }
         }
     }
+
+    /** One bounded desktop capture. Pixels stay in memory for this view only. */
+    fun loadScreen() {
+        if (_state.value.demo || _state.value.screen.loading) return
+        val profile = _state.value.selected ?: return
+        val session = store.session(profile.id)?.takeIf { it.scope == "administration" } ?: run {
+            _state.update { it.copy(screen = ScreenState(failure = "Screen view requires administration access.")) }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(screen = it.screen.copy(loading = true, failure = null)) }
+            val outcome = when (val result = api.screenshotBytes(profile, session)) {
+                is DataResult.Ready -> {
+                    val image = withContext(Dispatchers.Default) {
+                        runCatching { BitmapFactory.decodeByteArray(result.value, 0, result.value.size) }
+                            .getOrNull()?.asImageBitmap()
+                    }
+                    if (image == null) ScreenState(failure = "The screen capture could not be decoded.")
+                    else ScreenState(image = image, capturedAt = System.currentTimeMillis())
+                }
+                is DataResult.Failed -> ScreenState(failure = result.message)
+                DataResult.SignInRequired -> ScreenState(failure = "Session ended. Sign in again.")
+                else -> ScreenState(failure = "Screen view is unavailable on this server connection.")
+            }
+            if (_state.value.selected?.id == profile.id && !_state.value.demo && store.session(profile.id)?.cookie == session.cookie)
+                _state.update { it.copy(screen = outcome) }
+        }
+    }
+
+    /** Requests the read-only hardening report and projects it into posture checks. */
+    fun loadHardening() {
+        if (_state.value.demo || _state.value.hardening.loading) return
+        val profile = _state.value.selected ?: return
+        val session = store.session(profile.id)?.takeIf { it.scope == "administration" } ?: run {
+            _state.update { it.copy(hardening = HardeningState(error = "RDP hardening requires administration access.")) }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(hardening = HardeningState(loading = true)) }
+            // /api/diag backgrounds on the server (up to 150 s) and answers {"text": ...}.
+            val result = api.document(profile, session, "/api/diag?op=harden&arg=")
+            if (_state.value.selected?.id != profile.id || _state.value.demo) return@launch
+            _state.update { current ->
+                when (result) {
+                    is DataResult.Ready -> {
+                        val text = (result.value as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
+                        if (text.isNullOrBlank()) current.copy(hardening = HardeningState(reportUnavailable = true,
+                            error = "The hardening report returned no readable text."))
+                        else current.copy(hardening = HardeningState(checks = hardeningProjection(text), guidance = hardeningGuidance))
+                    }
+                    is DataResult.Failed -> current.copy(hardening = HardeningState(error = result.message))
+                    else -> current.copy(hardening = HardeningState(error = "Sign in again to read the hardening report."))
+                }
+            }
+        }
+    }
     fun review(tool: Tool, payload: JsonObject) {
         if (_state.value.demo || _state.value.actionBusy) return
         val profile = _state.value.selected ?: return
@@ -700,9 +891,10 @@ class RdpViewModel internal constructor(application: Application, private val ap
                 }
             } finally {
                 store.clearSession(profile.id); store.pending(null); store.pendingUrl(null)
+                SurfaceCache.select(getApplication(), null)
                 snapshots.clear(profile.id)
                 persistedProfileId = null; persistedAt = 0
-                historyProfileId = null; historyFetchedAt = 0
+                historyProfileId = null; historyLatestAt = null; historyFetchedAt = 0
                 _state.update { it.disconnected(message).copy(profiles = store.profiles()) }
             }
         }

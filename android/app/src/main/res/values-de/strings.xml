@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vollständiges deutsches Pendant zu values/strings.xml; app_name bleibt unübersetzt. -->
+<resources>
+    <!-- Willkommen / Anmeldung -->
+    <string name="welcome_headline">Deine Server.\nAn einem Ort.</string>
+    <string name="action_get_started">Loslegen</string>
+    <string name="action_use_google_workspace">Google-Workspace verwenden</string>
+    <string name="google_headline">Google-Workspace\nverwenden.</string>
+    <string name="action_continue_with_google">Mit Google fortfahren</string>
+    <string name="google_optional_note">Optional. Der Serverzugriff erfordert weiterhin die Freigabe durch den Eigentümer.</string>
+    <string name="loading_signing_in">Anmeldung läuft</string>
+    <string name="loading_signing_in_detail">Wähle dein Google-Konto.</string>
+    <string name="loading_connecting">Verbindung wird hergestellt</string>
+
+    <!-- Server verbinden -->
+    <string name="connect_headline">Füge deinen Server hinzu.</string>
+    <string name="connect_intro">Gib die private HTTPS-Adresse aus „Pair Phone“ unter Windows ein oder verwende den Einmalkick-Link.</string>
+    <string name="action_paste_pairing_link">Kopplungslink einfügen</string>
+    <string name="field_server_name">Servername</string>
+    <string name="field_server_address">Serveradresse</string>
+    <string name="placeholder_optional">Optional</string>
+    <string name="placeholder_server_address">https://server.example.net</string>
+    <string name="action_continue_in_browser">Im Browser fortfahren</string>
+    <string name="action_cancel_pairing">Kopplung abbrechen</string>
+    <string name="action_connect_server">Server verbinden</string>
+    <string name="action_get_pairing_code">Kopplungscode abrufen</string>
+    <string name="error_name_too_long">Verwende höchstens 60 Zeichen für den Namen.</string>
+    <string name="error_invalid_private_address">Verwende die private HTTPS-Adresse deines Servers.</string>
+    <string name="connect_busy">Beende zuerst den laufenden Servervorgang.</string>
+    <string name="pair_code_title">Kopple dein Telefon</string>
+    <string name="pair_code_hint">Öffne „Pair Phone“ unter Windows und gib diesen Code ein.</string>
+    <string name="approve_connection_title">Verbindung bestätigen</string>
+    <string name="approve_connection_hint">Gib diesen Code im Browser ein und bestätige dann.</string>
+    <string name="action_copy_code">Code kopieren</string>
+    <string name="action_use_browser_approval">Browser-Freigabe verwenden</string>
+    <string name="action_open_web_panel">Web-Panel öffnen</string>
+    <string name="cd_saved_servers">Gespeicherte Server</string>
+    <string name="scope_administration">Administration</string>
+    <string name="scope_monitoring_only">Nur Überwachung</string>
+
+    <!-- Kopfbereich / Verbindungsstatus -->
+    <string name="status_sample_data">Beispieldaten</string>
+    <string name="status_stale">Veraltet</string>
+    <string name="status_readings_paused">Messwerte pausiert</string>
+    <string name="status_connected">Verbunden</string>
+    <string name="status_disconnected">Getrennt</string>
+    <string name="no_server_connected">Kein Server verbunden</string>
+    <string name="cd_go_back">Zurück</string>
+    <string name="cd_account">Konto</string>
+    <string name="cd_toggle_theme">Design wechseln</string>
+    <string name="cd_toggle_appearance">Darstellung wechseln</string>
+    <string name="cd_appearance">Darstellung</string>
+    <string name="cd_refresh_readings">Messwerte aktualisieren</string>
+    <string name="cd_server_connections">Serververbindungen</string>
+
+    <!-- Untere Navigation -->
+    <string name="nav_overview">Übersicht</string>
+    <string name="nav_protection">Schutz</string>
+    <string name="nav_backups">Backups</string>
+    <string name="nav_activity">Aktivität</string>
+    <string name="nav_more">Mehr</string>
+
+    <!-- Übersicht -->
+    <string name="page_server_overview">Serverübersicht</string>
+    <string name="metric_cpu">CPU</string>
+    <string name="metric_memory">Arbeitsspeicher</string>
+    <string name="metric_ram">RAM</string>
+    <string name="metric_storage">Speicher</string>
+    <string name="metric_storage_named">Speicher %1$s</string>
+    <string name="metric_uptime">Server-Laufzeit</string>
+    <string name="requires_administration">Erfordert Administratorfreigabe</string>
+    <string name="resource_history_title">Ressourcenverlauf</string>
+    <string name="resource_history_detail">CPU und Arbeitsspeicher, wie der Server sie meldet</string>
+    <string name="section_cpu_memory">CPU &amp; Arbeitsspeicher</string>
+    <string name="section_network_storage">Netzwerk &amp; Speicher</string>
+    <string name="segment_compare">Vergleich</string>
+    <string name="segment_30_min">30 Min</string>
+    <string name="segment_24_hours">24 Stunden</string>
+    <string name="history_empty_window">Keine aufgezeichneten Messwerte in diesem Zeitraum.</string>
+    <string name="history_no_live_server">Dieser Server meldet keine Live-Messwerte.</string>
+    <string name="history_no_live_window">Keine Live-Messwerte in diesem Zeitraum.</string>
+    <string name="history_live_live_note">Live-Messwerte alle zwei Sekunden · fehlende Samples bleiben Lücken</string>
+    <string name="history_recorded_note">Aufgezeichnete Messwerte pro Minute · fehlende Samples bleiben Lücken</string>
+    <string name="history_legend_cpu">— CPU</string>
+    <string name="history_legend_memory">— Arbeitsspeicher</string>
+    <string name="history_chart_cpu_memory">CPU (kräftige Linie) und Arbeitsspeicher (gedämpfte Linie)</string>
+    <string name="history_chart_server_readings">Servermesswerte</string>
+    <string name="history_samples_note">Server-Samples pro Minute. Fehlende Messwerte bleiben Lücken.</string>
+    <string name="history_disk_row">Datenträger %1$s</string>
+    <string name="history_free_suffix">%1$s frei</string>
+    <string name="row_network_bandwidth">Netzwerk &amp; Bandbreite</string>
+    <string name="row_protection">Schutz</string>
+    <string name="row_backups">Backups</string>
+    <string name="row_latest_backup_result">Letztes Backup-Ergebnis</string>
+    <string name="metric_download">Download</string>
+    <string name="metric_upload">Upload</string>
+
+    <!-- Shell-Hinweise / getrennter Zustand -->
+    <string name="notice_stale_samples">Der Server antwortet, hat aber seit 15 Sekunden keinen neuen Überwachungswert gesendet.</string>
+    <string name="page_server_disconnected">Server getrennt</string>
+    <string name="disconnected_body">Wähle einen gespeicherten Server, um dich erneut zu verbinden. Es werden keine Messwerte angezeigt.</string>
+    <string name="action_server_connections">Serververbindungen</string>
+    <string name="action_retry">Erneut versuchen</string>
+    <string name="action_sign_in_again">Erneut anmelden</string>
+    <string name="operation_running">Läuft — Fortschritt ansehen</string>
+    <string name="operation_result_ready">Ergebnis bereit</string>
+    <string name="diagnostic_running">Diagnose läuft · Status ansehen</string>
+
+    <!-- Mehr-Verzeichnis -->
+    <string name="page_server_tools">Serverwerkzeuge</string>
+    <string name="field_search_functions">Funktionen suchen</string>
+    <string name="row_fleet">Flotte</string>
+    <string name="row_alerts">Warnmeldungen</string>
+    <string name="row_activity">Aktivität</string>
+    <string name="row_server_files">Serverdateien</string>
+    <string name="action_hide_advanced_tools">Erweiterte Werkzeuge ausblenden</string>
+    <string name="action_advanced_tools">Erweiterte Werkzeuge</string>
+    <string name="row_account">Konto</string>
+    <string name="admin_badge">Admin</string>
+
+    <!-- Warnmeldungen -->
+    <string name="page_alerts">Warnmeldungen</string>
+    <string name="alerts_detail">Telefon-Benachrichtigungen</string>
+    <string name="action_enable_background_alerts">Hintergrund-Warnmeldungen aktivieren</string>
+    <string name="action_send_test_notification">Testbenachrichtigung senden</string>
+    <string name="action_disable_background_alerts">Hintergrund-Warnmeldungen deaktivieren</string>
+    <string name="action_android_notification_settings">Android-Benachrichtigungseinstellungen</string>
+    <string name="action_server_telegram_alert_settings">Telegram-Warnmeldungen des Servers</string>
+    <string name="alerts_note">Überwache einen Server auf diesem Telefon. Android kann periodische Prüfungen verzögern (15 Minuten oder länger).</string>
+    <string name="alerts_not_connected">Verbinde dich mit einem gekoppelten Server, um Warnmeldungen zu aktivieren oder zu testen.</string>
+    <string name="alerts_live_checks_on">Live-Prüfungen an · %1$s</string>
+    <string name="alerts_periodic_checks_on">Periodische Prüfungen an · %1$s</string>
+    <string name="alerts_currently_monitoring">Überwacht aktuell %1$s</string>
+    <string name="alerts_background_off">Hintergrund-Warnmeldungen aus</string>
+    <string name="alerts_resume_live">Live-Prüfungen fortsetzen</string>
+    <string name="alerts_monitor_instead">Stattdessen diesen Server überwachen</string>
+    <string name="alerts_active">Aktiv: %1$s</string>
+    <string name="alerts_last_incident">Letzter Vorfall: %1$s</string>
+    <string name="alerts_last_check">Letzte Prüfung: %1$s</string>
+    <string name="alerts_none_observed">Keine beobachtet</string>
+    <string name="alerts_none_recorded">Keine aufgezeichnet</string>
+    <string name="alerts_not_checked_yet">Noch nicht geprüft</string>
+    <string name="alerts_muted_until">Auf diesem Telefon stummgeschaltet bis %1$s</string>
+    <string name="alerts_mute_this_phone">Nur dieses Telefon stummschalten</string>
+    <string name="alerts_mute_for_hours">Für %1$d Std. stummschalten</string>
+    <string name="alerts_unmute_phone">Stummschaltung aufheben</string>
+
+    <!-- Server-Arbeitsbereich (Konto / Verbindungen) -->
+    <string name="page_account">Konto</string>
+    <string name="frame_your_account">Dein Konto</string>
+    <string name="account_this_device">Dieses Gerät</string>
+    <string name="account_google">Google-Konto</string>
+    <string name="action_sign_out">Abmelden</string>
+    <string name="frame_app_access">App-Zugriff</string>
+    <string name="frame_your_servers">Deine Server</string>
+    <string name="action_add_server">Server hinzufügen</string>
+    <string name="servers_empty">Noch keine Server hinzugefügt.</string>
+    <string name="frame_selected_connection">Ausgewählte Verbindung</string>
+    <string name="field_server">Server</string>
+    <string name="field_state">Status</string>
+    <string name="status_connecting">Verbindung läuft</string>
+    <string name="action_reconnect">Erneut verbinden</string>
+    <string name="action_disconnect">Trennen</string>
+    <string name="remove_saved_server">Gespeicherten Server entfernen</string>
+    <string name="action_done">Fertig</string>
+    <string name="remove_server_title">%1$s entfernen?</string>
+    <string name="remove_server_body">Entfernt diese gespeicherte Verbindung aus diesem Workspace. Der Windows-Server bleibt unverändert.</string>
+    <string name="action_remove_server">Server entfernen</string>
+    <string name="disconnect_server_title">%1$s trennen?</string>
+    <string name="disconnect_server_body">Beendet diese Serversitzung. Workspace und gespeicherte Server bleiben erhalten.</string>
+    <string name="action_cancel">Abbrechen</string>
+    <string name="cd_server_settings_for">Servereinstellungen für %1$s</string>
+
+    <!-- Abmelde-Dialog -->
+    <string name="sign_out_title">Von RDPMonitor abmelden?</string>
+    <string name="sign_out_body">Beendet die Serversitzungen dieser App. Gespeicherte Server bleiben in diesem Workspace auf diesem Gerät.</string>
+    <string name="widget_preview_server">Server</string>
+    <string name="widget_preview_status">Status</string>
+    <string name="widget_preview_metrics">CPU · Arbeitsspeicher · Speicher</string>
+    <string name="widget_preview_last_reading">Letzte Messung</string>
+    <string name="widget_setup">Tippen zum Einrichten</string>
+</resources>

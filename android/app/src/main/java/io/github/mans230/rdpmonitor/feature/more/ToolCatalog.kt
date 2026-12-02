@@ -61,6 +61,10 @@ private fun setup(title: String, op: String, vararg fields: ToolField) = Tool(ti
 val Feature.requiresAdministration: Boolean
     get() = this !in setOf(Feature.Reference, Feature.Processes, Feature.History)
 
+/** Screens drawn from their own request type, not the document catalog keyed by path. */
+val Feature.documentless: Boolean
+    get() = this == Feature.Screen || this == Feature.Hardening
+
 object ToolCatalog {
     /** Documents this feature may request under the current scope; administration-only features list none while monitoring. */
     fun documentsFor(feature: Feature, administration: Boolean): List<Pair<String, String>> =
@@ -80,6 +84,8 @@ object ToolCatalog {
         Feature.Automation -> listOf("Watch rules" to "/api/automation?list=watch", "Keep alive" to "/api/automation?list=keepalive", "Service watch" to "/api/automation?list=svcwatch")
         Feature.Reference -> listOf("Command reference" to "/api/docs")
         Feature.Maintenance -> emptyList()
+        // Both are request-driven views (image bytes / diag text), not document-keyed sections.
+        Feature.Screen, Feature.Hardening -> emptyList()
     }
     fun tools(feature: Feature): List<Tool> = when (feature) {
         Feature.Protection -> listOf(
@@ -140,6 +146,7 @@ object ToolCatalog {
             Tool("Install suite update", "Install the validated bot/panel release. Services restart during installation.", "suite_update", mapOf("op" to "apply")),
             Tool("Configure automatic updates", "Save the automatic update policy.", "suite_update", mapOf("op" to "configure"), listOf(f("enabled", "Enabled", "bool", listOf("true", "false")), f("hours", "Check interval hours", "int"))))
         Feature.Access, Feature.Processes, Feature.History, Feature.Diagnostics, Feature.Reference -> emptyList()
+        Feature.Screen, Feature.Hardening -> emptyList()
         Feature.LocalUsers -> tools(Feature.RdpAccess).filter { it.action == "user" }
         Feature.SystemTools -> tools(Feature.Commands).filter { it.action in setOf("service", "start_program") }
         Feature.Automation -> tools(Feature.Commands).filter { it.action == "automation" }

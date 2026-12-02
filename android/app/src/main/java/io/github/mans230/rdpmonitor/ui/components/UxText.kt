@@ -1,10 +1,15 @@
 package io.github.mans230.rdpmonitor.ui.components
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import io.github.mans230.rdpmonitor.R
+
 import kotlinx.serialization.json.*
 import java.text.DateFormat
 import java.util.Date
 
-fun scopeTitle(scope: String) = if (scope == "administration") "Administration" else "Monitoring only"
+@Composable fun scopeTitle(scope: String) =
+    if (scope == "administration") stringResource(R.string.scope_administration) else stringResource(R.string.scope_monitoring_only)
 fun diagnosticTitle(op: String) = mapOf("diagnose" to "Server health report", "logstats" to "Event log summary", "logs" to "Windows event logs",
     "firewall" to "Firewall status", "netstat" to "Network connections", "when" to "Session timeline", "ps" to "Process report", "bigfiles" to "Find large files",
     "temp" to "Temporary file usage", "startup" to "Startup programs", "updates" to "Windows updates", "sysinfo" to "System information", "harden" to "Security posture",
