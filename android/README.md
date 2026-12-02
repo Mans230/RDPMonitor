@@ -111,6 +111,14 @@ available as a fallback and is required for administration.
   Commands, Updates and Access workflow outlines.
 - Foreground-only polling and retention of previous readings on refresh failure.
 - Keystore-encrypted native session storage and a tested PKCE callback boundary.
+- Administration-only **Screen view** (More): requests a bounded desktop capture
+  from `GET /api/screenshot`, shows it with refresh, loading, failure and
+  no-permission states, and keeps pixels in memory only — never on disk or in
+  logs. Requires a server that includes the endpoint.
+- Administration-only **RDP hardening** (More): renders the read-only
+  `/api/diag?op=harden` report as NLA, account-lockout and administrator-account
+  posture with explicit unknown and error states, plus fix guidance. The page
+  applies no changes; fixes remain a reviewed server-side action.
 
 
 On Windows, run `python rdp_suite.py bridge-check` to check the private HTTPS

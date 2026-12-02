@@ -1,7 +1,10 @@
 package io.github.mans230.rdpmonitor
 
 import android.app.Application
+import android.graphics.BitmapFactory
 import android.os.SystemClock
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.mans230.rdpmonitor.core.model.*
@@ -31,10 +34,84 @@ data class AppState(val profiles: List<ServerProfile> = emptyList(), val selecte
     val operationTitle: String = "Operation", val operationServer: String = "", val operationVisible: Boolean = false,
     val diagnostics: Set<String> = emptySet(), val editingTool: Tool? = null, val formValues: Map<String, String> = emptyMap(),
     val diagnosticOp: String = "diagnose", val diagnosticArgument: String = "", val readingsStale: Boolean = false,
-    val snapshotFromCache: Boolean = false, val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null)
+    val snapshotFromCache: Boolean = false, val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null,
+    val screen: ScreenState = ScreenState(), val hardening: HardeningState = HardeningState())
 
 /** A disconnected transport must retain no observations or selections from its former server. */
 internal fun AppState.disconnected(message: String? = null) = AppState(profiles = profiles, message = message)
+
+/**
+ * One in-memory screen capture lifecycle. Pixels live only here: no disk cache,
+ * no persisted copy, no placeholder image kept between versions.
+ */
+data class ScreenState(val loading: Boolean = false, val image: ImageBitmap? = null,
+    val capturedAt: Long? = null, val failure: String? = null) {
+    val denied: Boolean get() = failure?.startsWith("Screen view requires") == true
+}
+
+/** Hardening posture parsed from the read-only `/api/diag?op=harden` report. */
+data class HardeningCheck(val label: String, val status: HardeningStatus, val detail: String)
+enum class HardeningStatus { Pass, Fail, Warn, Unknown }
+data class HardeningState(val loading: Boolean = false, val checks: List<HardeningCheck> = emptyList(),
+    val guidance: List<String> = emptyList(), val error: String? = null, val reportUnavailable: Boolean = false)
+
+/**
+ * Projection of the localized plain-text `/harden` report into checks.
+ * Missing sections stay Unknown: the app never guesses a posture the server did not report.
+ */
+internal fun hardeningProjection(text: String): List<HardeningCheck> {
+    val lines = text.lines()
+    fun section(keyword: String) = lines.firstOrNull { keyword in it.lowercase() }?.trim()
+    fun answer(line: String?): String? {
+        line ?: return null
+        // Keep what follows the report label: after a colon when present, else the whole line.
+        return when (val colon = line.indexOf(':')) {
+            -1 -> line.trimStart('[', 'X', '!', 'W', 'A', 'R', 'N', 'O', 'K', ']', ' ')
+            else -> line.substring(colon + 1).trim()
+        }.take(160)
+    }
+    fun check(keyword: String, label: String, pass: Regex, fail: Regex?, warn: Regex?, unknownDetail: String): HardeningCheck {
+        val answerText = answer(section(keyword)) ?: return HardeningCheck(label, HardeningStatus.Unknown, unknownDetail)
+        val status = when {
+            answerText.isEmpty() -> HardeningStatus.Unknown
+            pass.containsMatchIn(answerText) -> HardeningStatus.Pass
+            warn != null && warn.containsMatchIn(answerText) -> HardeningStatus.Warn
+            fail != null && fail.containsMatchIn(answerText) -> HardeningStatus.Fail
+            else -> HardeningStatus.Unknown
+        }
+        return HardeningCheck(label, status, answerText)
+    }
+    // Numeric lockout thresholds override the keywords: 0 is a fail, any positive value is a pass.
+    val lockoutAnswer = answer(section("lock"))
+    val lockoutStatus = when {
+        lockoutAnswer == null || lockoutAnswer.isEmpty() -> HardeningStatus.Unknown
+        Regex("""\b0\b|disab|no limits""", RegexOption.IGNORE_CASE).containsMatchIn(lockoutAnswer) -> HardeningStatus.Fail
+        Regex("""\d*[1-9]\d*""").containsMatchIn(lockoutAnswer) -> HardeningStatus.Pass
+        else -> HardeningStatus.Unknown
+    }
+    val lockoutDetail = lockoutAnswer ?: "The report did not include a lockout threshold."
+    return listOf(
+        check("nla", "Network Level Authentication",
+            pass = Regex("""\b1\b|activ|enab""", RegexOption.IGNORE_CASE),
+            fail = Regex("""\b0\b|disab|off""", RegexOption.IGNORE_CASE),
+            warn = null,
+            unknownDetail = "The report did not include an NLA answer."),
+        HardeningCheck("Account lockout policy", lockoutStatus,
+            if (lockoutDetail.isEmpty()) "The report did not include a lockout threshold." else lockoutDetail),
+        check("administrat", "Administrator account",
+            pass = Regex("""renamed|not found|no default|OK""", RegexOption.IGNORE_CASE),
+            fail = null,
+            warn = Regex("""default name|original name|rename""", RegexOption.IGNORE_CASE),
+            unknownDetail = "The report did not include an administrator-name answer."))
+}
+
+/** Fix guidance mirroring /harden fix; shown instead of wiring an unreviewed mutation. */
+private val hardeningGuidance = listOf(
+    "NLA: run '/harden fix' on the server console or in the web panel to enable Network Level Authentication.",
+    "Lockout: '/harden fix' sets a lockout threshold of 10 failed attempts; choose your own policy with 'net accounts /lockoutthreshold:<n>'.",
+    "Administrator name: rename the built-in Administrator account in Windows (lusrmgr.msc) after checking nothing depends on the old name.",
+    "Each change requires a reviewed confirmation on the server; re-run the hardening report afterwards to verify.")
+
 internal fun savedConnectionScope(profile: ServerProfile, session: AppSession?, now: Long): String =
     session?.takeIf { it.profileId == profile.id && it.origin == profile.origin && it.expiresAt > now && it.scope in setOf("monitoring:read", "administration") }?.scope ?: "monitoring:read"
 
@@ -633,6 +710,62 @@ class RdpViewModel internal constructor(application: Application, private val ap
                     else -> it.copy(documentErrors = it.documentErrors + (path to "Sign in again to run this diagnostic."))
                 } }
             } finally { if (_state.value.selected?.id == profile.id) _state.update { it.copy(diagnostics = it.diagnostics - path) } }
+        }
+    }
+
+    /** One bounded desktop capture. Pixels stay in memory for this view only. */
+    fun loadScreen() {
+        if (_state.value.demo || _state.value.screen.loading) return
+        val profile = _state.value.selected ?: return
+        val session = store.session(profile.id)?.takeIf { it.scope == "administration" } ?: run {
+            _state.update { it.copy(screen = ScreenState(failure = "Screen view requires administration access.")) }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(screen = it.screen.copy(loading = true, failure = null)) }
+            val outcome = when (val result = api.screenshotBytes(profile, session)) {
+                is DataResult.Ready -> {
+                    val image = withContext(Dispatchers.Default) {
+                        runCatching { BitmapFactory.decodeByteArray(result.value, 0, result.value.size) }
+                            .getOrNull()?.asImageBitmap()
+                    }
+                    if (image == null) ScreenState(failure = "The screen capture could not be decoded.")
+                    else ScreenState(image = image, capturedAt = System.currentTimeMillis())
+                }
+                is DataResult.Failed -> ScreenState(failure = result.message)
+                DataResult.SignInRequired -> ScreenState(failure = "Session ended. Sign in again.")
+                else -> ScreenState(failure = "Screen view is unavailable on this server connection.")
+            }
+            if (_state.value.selected?.id == profile.id && !_state.value.demo && store.session(profile.id)?.cookie == session.cookie)
+                _state.update { it.copy(screen = outcome) }
+        }
+    }
+
+    /** Requests the read-only hardening report and projects it into posture checks. */
+    fun loadHardening() {
+        if (_state.value.demo || _state.value.hardening.loading) return
+        val profile = _state.value.selected ?: return
+        val session = store.session(profile.id)?.takeIf { it.scope == "administration" } ?: run {
+            _state.update { it.copy(hardening = HardeningState(error = "RDP hardening requires administration access.")) }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(hardening = HardeningState(loading = true)) }
+            // /api/diag backgrounds on the server (up to 150 s) and answers {"text": ...}.
+            val result = api.document(profile, session, "/api/diag?op=harden&arg=")
+            if (_state.value.selected?.id != profile.id || _state.value.demo) return@launch
+            _state.update { current ->
+                when (result) {
+                    is DataResult.Ready -> {
+                        val text = (result.value as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
+                        if (text.isNullOrBlank()) current.copy(hardening = HardeningState(reportUnavailable = true,
+                            error = "The hardening report returned no readable text."))
+                        else current.copy(hardening = HardeningState(checks = hardeningProjection(text), guidance = hardeningGuidance))
+                    }
+                    is DataResult.Failed -> current.copy(hardening = HardeningState(error = result.message))
+                    else -> current.copy(hardening = HardeningState(error = "Sign in again to read the hardening report."))
+                }
+            }
         }
     }
     fun review(tool: Tool, payload: JsonObject) {

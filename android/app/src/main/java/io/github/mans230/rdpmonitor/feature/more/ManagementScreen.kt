@@ -143,12 +143,20 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
         val port = (document("/api/rdp") as? JsonObject)?.get("port")?.let { (it as? JsonPrimitive)?.intOrNull }
         DesktopHandoff(state.selected?.origin, port)
     }
+    if (feature == Feature.Screen) {
+        ScreenView(state.screen, state.administration && state.connected && !state.demo,
+            state.connected && !state.demo, model)
+    }
+    if (feature == Feature.Hardening) {
+        HardeningView(state.hardening, state.administration && state.connected && !state.demo,
+            state.connected && !state.demo && !state.actionBusy, model)
+    }
     if (feature == Feature.Backups) {
         documents.forEach { (_, path) -> state.documentErrors[path]?.let { Notice(it, warning = true) } }
         BackupWorkspace(document("/api/backup"), document("/api/setup"), state.administration && state.connected && !state.demo && !state.actionBusy,
             model::review, { edit(ToolCatalog.tools(Feature.Backups).first { it.fixed["op"] == "sources" },
                 existingValues(ToolCatalog.tools(Feature.Backups).first { it.fixed["op"] == "sources" }, state)) }, { onFeature(Feature.Cloud) })
-    } else {
+    } else if (!feature.documentless) {
         val tools = ToolCatalog.tools(feature).filter { feature != Feature.Commands || it.action == "run_command" }
         val ownedDocuments = if (feature == Feature.Commands) emptyList() else documents
         val owners = (ownedDocuments.map { documentSection(feature, it.second) } + tools.map { toolSection(feature, it) }).distinct()

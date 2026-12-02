@@ -727,9 +727,50 @@ def act_start_program(path, args=""):
     except Exception as e:
         return False, repr(e)
 
+SCREENSHOT_MAX_BYTES = 3 * 1024 * 1024  # PNG response hard cap for /api/screenshot and the action.
+SCREENSHOT_MAX_PIXELS = 4096 * 2160     # Downscale ceiling so one capture cannot flood memory.
+
+def screenshot_png_bytes():
+    """Capture the interactive desktop into memory; never written to disk or logged.
+
+    Returns (png_bytes, error). A capture larger than SCREENSHOT_MAX_BYTES is
+    downscaled and re-encoded as PNG until it fits or three re-encodes have not
+    helped, then the capture fails rather than exceeding the endpoint bound.
+    Test hook: ``_screenshot_test_hook(image)`` replaces the live ImageGrab
+    grab so tests can drive large/empty/failing captures without a desktop.
+    """
+    try:
+        from PIL import Image
+        from PIL import ImageGrab
+    except ImportError:
+        return None, "pillow is required; install dependencies before starting"
+    try:
+        import io
+        hook = globals().get("_screenshot_test_hook")
+        img = hook() if callable(hook) else ImageGrab.grab(all_screens=True)
+        if img.width * img.height > SCREENSHOT_MAX_PIXELS:
+            ratio = (SCREENSHOT_MAX_PIXELS / (img.width * img.height)) ** 0.5
+            img = img.resize((max(1, int(img.width * ratio)), max(1, int(img.height * ratio))))
+        for _ in range(4):
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            if buf.tell() <= SCREENSHOT_MAX_BYTES:
+                return buf.getvalue(), None
+            img = img.resize((max(1, img.width * 7 // 10), max(1, img.height * 7 // 10)))
+        return None, "capture exceeded the size limit"
+    except Exception as e:
+        return None, "capture failed: %s" % type(e).__name__
+
 def act_screenshot():
+    """Journal-safe capture returning (png_bytes, error) without a server file path."""
+    audit("screenshot", "")
+    return screenshot_png_bytes()
+
+def act_screenshot_file():
+    """Legacy Telegram-style capture returning (file_path, error)."""
     audit("screenshot", "")
     try:
+        from PIL import Image
         from PIL import ImageGrab
     except ImportError:
         return None, "pillow is required; install dependencies before starting"
@@ -2248,6 +2289,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "invalid diagnostic"})
             ok, out = panel_request("diag", {"op": op, "arg": arg[:64]}, timeout=150)
             return self._json(200 if ok else 503, {"text": out} if ok else {"error": out})
+        if u.path == "/api/screenshot":
+            # Desktop pixels are sensitive: administration sessions only, one
+            # audited capture per request, answered in memory. `no-store` keeps
+            # every proxy and browser from retaining the image.
+            audit("screenshot", "endpoint")
+            data, err = screenshot_png_bytes()
+            if err:
+                return self._json(503, {"error": err})
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self._security_headers(); self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/api/audit":
             try:
                 with open(AUDIT_FILE, encoding="utf-8") as f:
@@ -2458,10 +2514,10 @@ class Handler(BaseHTTPRequestHandler):
                 ok, out = act_start_program(str(body.get("path", ""))[:300], str(body.get("args", ""))[:200])
                 return self._json(200, {"ok": ok, "out": out})
             if act == "screenshot":
-                fp, err = act_screenshot()
-                if err: return self._json(500, {"error": err})
-                with open(fp, "rb") as f: b64 = base64.b64encode(f.read()).decode()
-                return self._json(200, {"ok": True, "png": "data:image/png;base64," + b64, "path": fp})
+                data, err = act_screenshot()
+                if err: return self._json(500, {"error": err, "ok": False})
+                b64 = base64.b64encode(data).decode()
+                return self._json(200, {"ok": True, "png": "data:image/png;base64," + b64, "bytes": len(data)})
             if act == "backup_now":
                 ok, out = act_backup_now(); return self._json(200, {"ok": ok, "out": out})
             if act == "backup_gui":
