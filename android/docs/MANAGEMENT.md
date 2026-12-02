@@ -94,3 +94,5 @@ separate UX review will identify navigation/confusion findings against this
 version and distinguish source-traced findings from actual device observations.
 The app retains explicit refresh controls for long-running job/progress views;
 it does not run administrative jobs merely by opening a section.
+
+Private-origin boundary: custom DNS names and HTTPS ports are supported, but DNS syntax does not prove a server is private. The server still enforces its loopback/private-proxy client checks. TLS validation, exact configured origin matching and PKCE remain required. Local `private-enable` enables mobile pairing by default, including reconfiguration; pass `--no-mobile-pairing` to keep it disabled.

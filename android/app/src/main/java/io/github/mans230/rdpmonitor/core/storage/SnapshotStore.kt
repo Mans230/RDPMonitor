@@ -179,6 +179,7 @@ class SnapshotStore internal constructor(context: Context, private val cipher: S
             }.getOrNull() ?: return
         }
         val namespace = namespace(owner)
+        if (encoded.length > MAX_CACHED_CHARS) return
         val sealed = runCatching {
             cipher.encrypt(aad(namespace, profile), encoded.toByteArray(Charsets.UTF_8))
         }.getOrNull() ?: return // No keystore, no cache: never fall back to plaintext.

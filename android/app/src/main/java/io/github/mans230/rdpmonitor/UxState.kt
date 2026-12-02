@@ -9,7 +9,7 @@ fun rootBack(hasDetail: Boolean, destination: Destination): RootBack = when {
     destination != Destination.Overview -> RootBack.Overview
     else -> RootBack.System
 }
-fun AppState.sessionEnded() = copy(connected = false, administration = false, readingsStale = true, review = null,
+fun AppState.sessionEnded() = copy(connected = false, administration = false, readingsStale = true, review = null, connectPending = false,
     message = "Your session ended. Sign in again to resume live readings.")
 
 /** The exact wall-clock time of the last reading, so a stale banner never hides its age. */
@@ -22,6 +22,7 @@ fun readingTimestamp(capturedAt: Long): String =
  */
 fun staleReadingNotice(connected: Boolean, fromCache: Boolean, capturedAt: Long): String {
     val at = readingTimestamp(capturedAt)
-    return if (!connected || fromCache) "Disconnected · cached reading. Last reading at $at."
+    return if (fromCache) "Disconnected · cached reading. Last reading at $at."
+    else if (!connected) "Disconnected \u00b7 last reading. Last reading at $at."
     else "Connection interrupted · current reading is stale. Last reading at $at."
 }

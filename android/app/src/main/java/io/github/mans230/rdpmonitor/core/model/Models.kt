@@ -94,7 +94,7 @@ data class Snapshot(val host: String, val cpu: Double?, val ram: Double?, val ra
                     val swapTotalBytes: Long? = null, val swapUsedBytes: Long? = null,
                     val swapPercent: Double? = null, val diskReadBps: Double? = null,
                     val diskWriteBps: Double? = null, val adapters: List<NetworkAdapter>? = null,
-                    val rdpIps: List<String>? = null, val networkError: String? = null)
+                    val rdpIps: List<String>? = null, val networkError: String? = null, val stale: Boolean = false, val sampleAgeSeconds: Double? = null)
 data class TrafficDay(val label: String, val downloadBytes: Long, val uploadBytes: Long) {
     val totalBytes get() = downloadBytes + uploadBytes
 }

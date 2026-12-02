@@ -213,7 +213,13 @@ import io.github.mans230.rdpmonitor.ui.theme.*
 @Composable internal fun StaleReadingBanner(state: AppState, onRetry: () -> Unit, onSignIn: () -> Unit) {
     val snapshot = state.snapshot ?: return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Notice(staleReadingNotice(state.connected, state.snapshotFromCache, snapshot.capturedAt), true)
+        val paused = state.connected && !state.snapshotFromCache && snapshot.stale
+        val age = snapshot.sampleAgeSeconds?.let { (it + 0.5).toLong() }
+        val message = if (paused) {
+            val detail = if (age != null) "no new sample for $age s" else "no new sample was reported"
+            "Server paused — $detail. Last reading at ${readingTimestamp(snapshot.capturedAt)}."
+        } else staleReadingNotice(state.connected, state.snapshotFromCache, snapshot.capturedAt)
+        Notice(message, true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CossTextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
             if (!state.connected) CossTextButton(onClick = onSignIn) { Text(stringResource(R.string.action_sign_in_again)) }

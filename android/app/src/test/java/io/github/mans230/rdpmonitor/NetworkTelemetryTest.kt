@@ -6,6 +6,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NetworkTelemetryTest {
+    @Test fun samplerFreshnessAndLiveTelemetrySurviveInTheSameSnapshot() {
+        val snapshot = SnapshotDecoder.decode("""{"hostname":"srv","ts":1100,"cpu":{},"ram":{},
+            "stale":true,"sample_age":25,"proc_count":3,"apps":[],
+            "live_history":[{"t":1100,"c":20,"r":50}],
+            "network":{"status":"stale","sampled_at":1100,"as_of":1125,"points":[]}}""")
+        assertTrue(snapshot.stale)
+        assertEquals(25.0, snapshot.sampleAgeSeconds!!, 0.0)
+        assertEquals(3, snapshot.processCount)
+        assertEquals(emptyList<Any>(), snapshot.apps)
+        assertEquals(20.0, snapshot.liveHistory.single().cpu!!, 0.0)
+        assertEquals(NetworkStatus.Stale, snapshot.network!!.status)
+    }
+
     @Test fun liveResourcesKeepRecordedSamplesAndBreakAcrossMissingIntervals() {
         val snapshot = SnapshotDecoder.decode("""{"hostname":"srv","ts":1100,"cpu":{},"ram":{},"live_history":[
             {"t":1070,"c":10,"r":40},{"t":1098,"c":20,"r":50},{"t":1100,"c":101,"r":55},

@@ -917,10 +917,10 @@ function toast(m,isErr){
   toastTimer=setTimeout(()=>t.style.display="none",5000);
 }
 function setConnection(state,message){
-  const status=$("connectionStatus");
-  if(status.dataset.state===state)return;
+  const status=$("connectionStatus"),text=$("connectionText");
+  if(status.dataset.state===state&&text.textContent===message)return;
   status.dataset.state=state;
-  $("connectionText").textContent=message;
+  text.textContent=message;
 }
 
 /* ---------- charts (canvas, hover tooltip) ---------- */
@@ -1344,12 +1344,23 @@ async function poll(){
     const r=await fetch("/api/stats");
     if(r.status==401){showLogin("The session has ended — Sign in again");return}
     if(!r.ok)throw new Error("HTTP "+r.status);
-    const s=await r.json();if(!s.ts)throw new Error("No live data");
-    setConnection("online","Live");
+    const s=await r.json();
+    if(!s||typeof s!=="object"||(!s.ts&&!s.stale))throw new Error("No live data");
+    if(s.stale){
+      // The server keeps the last snapshot. Show an attention state instead of
+      // presenting frozen readings as live, and surface the sampler error.
+      const err=s.err?String(s.err):"";
+      const detail=err||(s.sample_age==null?"no live sample yet":"last sample "+Math.max(0,Math.round(s.sample_age))+"s ago");
+      setConnection("connecting","Paused — "+(err?err.slice(0,160):detail));
+      $("pageContext").textContent="Live readings paused — "+detail;
+      if(!s.ts)return;
+    }else{
+      setConnection("online","Live");
+    }
     const c=s.cpu,m=s.ram;
     bandwidthLatest=s;if(!$("tab-bandwidth").style.display)renderBandwidth(s);
     $("hostname").textContent=s.hostname||"";
-    $("pageContext").textContent=(s.hostname?s.hostname+' · ':'')+'Live readings updated '+new Date(s.ts*1000).toLocaleTimeString();
+    if(!s.stale)$("pageContext").textContent=(s.hostname?s.hostname+' · ':'')+'Live readings updated '+new Date(s.ts*1000).toLocaleTimeString();
     $("cpuRing").style.strokeDashoffset=440*(1-Math.max(0,Math.min(100,c.pct))/100);
     $("overviewCpuNow").textContent=c.pct.toFixed(1)+'% now';
     const volume=(s.disks||[]).find(d=>String(d.dev).toUpperCase().startsWith('C:'))||(s.disks||[])[0];

@@ -48,7 +48,8 @@ class ManagementBoundaryTest {
         }
         assertTrue(ToolCatalog.documentsFor(Feature.Diagnostics, administration = false).isEmpty())
         assertTrue(Feature.Reference.requiresAdministration.not())
-        // Processes/History/Diagnostics consume the live Snapshot or a user-started request, not the catalog.
+        // Diagnostics uses an administration-only request; Processes/History use readable snapshots.
+        assertTrue(Feature.Diagnostics.requiresAdministration)
         assertTrue(Feature.History.requiresAdministration.not())
         assertTrue(Feature.Protection.requiresAdministration)
     }

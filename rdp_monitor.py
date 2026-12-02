@@ -8081,7 +8081,11 @@ def _crash_dumps(max_age_days=30):
             except OSError:
                 pass
         elif os.path.isdir(loc):
-            for f in os.listdir(loc):
+            try:
+                names = os.listdir(loc)
+            except OSError:
+                continue
+            for f in names:
                 if not f.lower().endswith(".dmp"):
                     continue
                 fp = os.path.join(loc, f)

@@ -59,7 +59,7 @@ private fun setup(title: String, op: String, vararg fields: ToolField) = Tool(ti
 
 /** Features whose documents live outside the monitoring READ_PATHS allow-list; they need the administration scope. */
 val Feature.requiresAdministration: Boolean
-    get() = this !in setOf(Feature.Reference, Feature.Processes, Feature.History, Feature.Diagnostics)
+    get() = this !in setOf(Feature.Reference, Feature.Processes, Feature.History)
 
 /** Screens drawn from their own request type, not the document catalog keyed by path. */
 val Feature.documentless: Boolean

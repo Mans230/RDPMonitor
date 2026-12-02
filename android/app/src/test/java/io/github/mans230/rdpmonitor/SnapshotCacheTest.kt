@@ -99,6 +99,23 @@ class SnapshotCacheTest {
         assertNotNull("The owning account still reads its entry", freshStore().load(profile))
     }
 
+    @Test fun ciphertextCopiedToAnotherAccountIsRejected() {
+        val store = freshStore()
+        store.save(profile, snapshot())
+        val key = "snapshot:${profile.id}"
+        val source = app.getSharedPreferences("encrypted_snapshots", Context.MODE_PRIVATE).getString(key, null)!!
+        val suffix = java.security.MessageDigest.getInstance("SHA-256").digest("account-b".toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val target = app.getSharedPreferences("encrypted_snapshots.$suffix", Context.MODE_PRIVATE)
+        target.edit().putString(key, source).commit()
+        val identity = app.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
+        identity.edit().putString("connector_owner", "account-b").commit()
+        assertNull(freshStore().load(profile))
+        assertNull(target.getString(key, null))
+        identity.edit().putString("connector_owner", "private").commit()
+        assertNotNull(freshStore().load(profile))
+    }
+
     @Test fun ciphertextCopiedToAnotherProfileIsRejectedAndRemoved() {
         val store = freshStore()
         val other = ServerProfile(id = "profile-two", name = "Home", origin = "https://home.tailnet.ts.net")

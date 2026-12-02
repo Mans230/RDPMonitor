@@ -181,10 +181,11 @@ class PasskeyHTTPTests(unittest.TestCase):
         os.environ['RDPWC_NO_INIT'] = '1'
         import RDPWebConsole as wc
         self.wc = wc
-        self.saved = {name: getattr(wc, name) for name in ('STATE', 'BIND', 'AUDIT_FILE', 'USAGE_FILE')}
+        self.saved = {name: getattr(wc, name) for name in ('STATE', 'STATE_FILE', 'BIND', 'AUDIT_FILE', 'USAGE_FILE')}
         self.old_token = os.environ.get('RDPWC_TOKEN')
         os.environ['RDPWC_TOKEN'] = 'test-internal-secret'
         self.temp = tempfile.TemporaryDirectory()
+        wc.STATE_FILE = str(Path(self.temp.name) / 'state.json')
         wc.BIND = '127.0.0.1'
         wc._sessions.clear(); wc._login_attempts.clear()
         wc.AUDIT_FILE = str(Path(self.temp.name) / 'audit.jsonl')

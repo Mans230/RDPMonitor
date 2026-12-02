@@ -40,7 +40,8 @@ data class AppState(val profiles: List<ServerProfile> = emptyList(), val selecte
     val diagnostics: Set<String> = emptySet(), val editingTool: Tool? = null, val formValues: Map<String, String> = emptyMap(),
     val diagnosticOp: String = "diagnose", val diagnosticArgument: String = "", val readingsStale: Boolean = false,
     val snapshotFromCache: Boolean = false, val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null,
-    val screen: ScreenState = ScreenState(), val hardening: HardeningState = HardeningState())
+    val screen: ScreenState = ScreenState(), val hardening: HardeningState = HardeningState(),
+    val connectPending: Boolean = false)
 
 /** A disconnected transport must retain no observations or selections from its former server. */
 internal fun AppState.disconnected(message: String? = null) = AppState(profiles = profiles, message = message)
@@ -266,7 +267,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                             connectionScreen = true, busy = true)
                         _invitationPrompt.value = null
                         refresh(profile)
-                        _state.update { it.copy(connectionScreen = !it.connected) }
+                        _state.update { it.copy(connectionScreen = !it.connected, connectPending = !it.connected) }
                     }
                     else -> {
                         val message = when (result) {
@@ -316,7 +317,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         viewModelScope.launch { sessions.forEach { (profile, session) -> api.logout(profile, session) } }
         return true
     }
-    fun connectScreen() { cancelPolling(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
+    fun connectScreen() { cancelPolling(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, connectPending = false, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
     fun closeConnections() { clearShortCodePairing(); _state.update { it.copy(connectionScreen = false) }; foreground(foreground) }
     fun destination(value: Destination) { _state.update { it.copy(destination = value, editingTool = null, formValues = emptyMap()) } }
     fun chooseScope(scope: String) { if (scope !in setOf("monitoring:read", "administration")) return; cancelPairing(); _state.update { it.copy(requestedScope = scope) } }
@@ -453,7 +454,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                     is DataResult.Failed -> _state.update { it.copy(message = health.message) }
                     else -> _state.update { it.copy(message = "Sign-in is required.") }
                 }
-            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected && it.snapshot == null) }; foreground(foreground) }
+            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected && it.snapshot == null, connectPending = !it.connected && it.snapshot == null) }; foreground(foreground) }
         }
     }
 
@@ -541,7 +542,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
             } finally {
                 if (isCurrent(attempt)) {
                     clearShortCodePairing()
-                    _state.update { it.copy(busy = false, connectionScreen = !it.connected) }
+                    _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }
                     foreground(foreground)
                 }
             }
@@ -573,7 +574,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                     is DataResult.Failed -> _state.update { it.copy(message = result.message) }
                     else -> _state.update { it.copy(message = "App sign-in could not be completed.") }
                 }
-            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected) }; foreground(foreground) }
+            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }; foreground(foreground) }
         }
     }
     private enum class RefreshOutcome { Live, AuthRequired, Unavailable, Cancelled }
@@ -602,8 +603,9 @@ class RdpViewModel internal constructor(application: Application, private val ap
                 val shown = sample.copy(history = history)
                 _state.update {
                     if (it.demo || it.selected?.id != profile.id) it
-                    else it.copy(snapshot = shown, demo = false, connected = true, readingsStale = false,
-                        snapshotFromCache = false, message = null, administration = session.scope == "administration")
+                    else it.copy(snapshot = shown, demo = false, connected = true, readingsStale = sample.stale,
+                        snapshotFromCache = false, message = null, administration = session.scope == "administration",
+                        connectionScreen = if (it.connectPending) false else it.connectionScreen, connectPending = false)
                 }
                 persistSnapshot(profile, shown)
                 loadResourceHistory(profile, active, sample)

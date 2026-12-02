@@ -237,7 +237,9 @@ object SnapshotDecoder {
                 list.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { value -> value.isNotEmpty() } }
                     .map { it.take(64) }.distinct().take(MAX_RDP_IPS)
             },
-            networkError = root.text("network_error", 200)
+            networkError = root.text("network_error", 200),
+            stale = (root["stale"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true,
+            sampleAgeSeconds = root.number("sample_age")?.takeIf { it >= 0 }
         )
     }
 }

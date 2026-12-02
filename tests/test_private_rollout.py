@@ -63,7 +63,7 @@ class PrivateRolloutTests(unittest.TestCase):
             self.assertEqual(saved[0]['port'], 8399)
             self.assertFalse(saved[0]['exec_enabled'])
             self.assertNotIn('token', saved[0])
-            self.assertEqual([row['mobile_pairing_enabled'] for row in saved], [True, False, False, True])
+            self.assertEqual([row['mobile_pairing_enabled'] for row in saved], [True, False, True, True])
 
     def test_private_updater_health_never_uses_a_login_token(self):
         import rdp_monitor
