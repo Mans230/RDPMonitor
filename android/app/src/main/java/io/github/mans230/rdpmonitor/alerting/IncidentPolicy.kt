@@ -31,9 +31,17 @@ import kotlin.math.roundToInt
  *   repeated/out-of-order ts (ts <= book.lastTs) evaluate nothing: no openings, no recoveries.
  * - Missing measurements (cpu/ram null, disk absent) freeze their incident: never recover, never
  *   start a recovery timer; recovery also needs BOTH readings present and healthy.
- * - Either the server muted flag or the phone's local mute suppresses every event. Delivery is
- *   tracked per incident in [IncidentRecord.deliveredLevel], so a suppressed opening or a
- *   prolonged suppressed escalation notifies exactly once after unmute while still present.
+ * - The server muted flag suppresses every phone event, including critical ones, and the phone
+ *   never overrides it. An explicit local mute suppresses warnings, danger and recoveries but not
+ *   critical incidents. Quiet hours suppress everything except a critical incident while
+ *   [PhoneRules.criticalBypass] is enabled.
+ * - Disabled categories are filtered out before combined CPU/RAM severity and recovery, and a
+ *   disabled disk category is not evaluated at all.
+ * - Delivery is tracked per incident in [IncidentRecord.deliveredLevel], so a suppressed opening or
+ *   a prolonged suppressed escalation notifies exactly once after the suppression ends while still
+ *   present. [IncidentRecord.attemptedLevel] keeps a failed post from repeating on every sample.
+ * - Every notification decision is recorded once in the bounded, sanitized [IncidentBook.history]
+ *   with the actual post result; suppressed decisions are deduplicated across catch-up.
  * - There are no reminders: an open incident with a fresh unchanged reading emits nothing.
  */
 
@@ -52,6 +60,10 @@ internal data class IncidentRecord(
     val delivered: Long? = null,
     /** Highest [AlertLevel] name actually delivered; null while nothing was delivered. */
     val deliveredLevel: String? = null,
+    /** Highest level whose delivery decision was recorded in history, delivered or suppressed. */
+    val decidedLevel: String? = null,
+    /** Highest level whose notification post was attempted; null until an attempt was allowed. */
+    val attemptedLevel: String? = null,
     val peakCpu: Double? = null,
     val peakRam: Double? = null,
     val detail: String = "",
@@ -71,12 +83,27 @@ internal data class IncidentBook(
     val lastEventTime: Long? = null,
     /** Sample ts of the last evaluated fresh sample; everything at or below it is skipped. */
     val lastTs: Long = 0,
+    /** Sanitized notification history, oldest first; bounded by [HISTORY_LIMIT]. */
+    val history: List<IncidentHistoryEntry> = emptyList(),
 ) {
     val activeSummary: String?
         get() = active.values.sortedBy(IncidentRecord::since).joinToString("; ") { it.summary }.ifEmpty { null }
 }
 
 internal enum class AlertLevel { Warning, Danger, Critical, Recovery }
+
+/**
+ * One reviewable notification decision. [metric] is sanitized to CPU, RAM, CPU/RAM, Disk or
+ * Sampler so no mount, host payload or free-form text is retained. [AlertLevel.Recovery]
+ * identifies a clear; [outcome] is delivered, muted, suppressed, server muted or android blocked.
+ */
+@Serializable
+internal data class IncidentHistoryEntry(
+    val time: Long,
+    val metric: String,
+    val level: AlertLevel,
+    val outcome: String,
+)
 
 internal data class AlertEvent(val key: String, val level: AlertLevel, val text: String)
 
@@ -152,6 +179,9 @@ internal data class ParsedStatus(
     val muted: Boolean,
 )
 
+/** Retained notification-history entries; older decisions are dropped first. */
+internal const val HISTORY_LIMIT = 50
+
 internal const val KEY_RESOURCES = "resources"
 internal const val KEY_SERVER = "server"
 internal fun diskKey(mount: String) = "disk:$mount"
@@ -163,10 +193,20 @@ private fun rank(level: AlertLevel): Int = when (level) {
     AlertLevel.Recovery -> 0
 }
 
-private fun rank(name: String): Int = rank(AlertLevel.valueOf(name))
+private fun rank(name: String?): Int = if (name == null) 0 else rank(AlertLevel.valueOf(name))
 
-private fun maxLevel(a: String, b: AlertLevel): String = if (rank(b) > rank(a)) b.name else a
+private fun maxLevel(a: String?, b: AlertLevel): String = if (a == null || rank(b) > rank(a)) b.name else a
 
+private const val METRIC_CPU = "CPU"
+private const val METRIC_RAM = "RAM"
+private const val METRIC_RESOURCES = "CPU/RAM"
+private const val METRIC_DISK = "Disk"
+private const val METRIC_SAMPLER = "Sampler"
+private const val OUTCOME_DELIVERED = "delivered"
+private const val OUTCOME_MUTED = "muted"
+private const val OUTCOME_SERVER_MUTED = "server muted"
+private const val OUTCOME_SUPPRESSED = "suppressed"
+private const val OUTCOME_BLOCKED = "android blocked"
 
 private fun percent(value: Double): String = value.roundToInt().toString()
 
@@ -175,10 +215,19 @@ private fun reading(value: Double?): String = value?.let { "${percent(it)}%" } ?
 /**
  * Evaluates one alert-status sample. All holds use the server sample time `ts`, never `now`.
  * Stale, missing (ts == 0) and repeated/out-of-order samples evaluate nothing.
+ *
+ * [post] performs the actual notification. Its boolean result is authoritative: a false result is
+ * recorded as `android blocked` and never counted as delivered. The returned list contains only
+ * events that [post] accepted.
  */
-internal fun evaluate(book: IncidentBook, status: JsonObject, locallyMuted: Boolean): Pair<IncidentBook, List<AlertEvent>> {
+internal fun evaluate(
+    book: IncidentBook,
+    status: JsonObject,
+    locallyMuted: Boolean,
+    rules: PhoneRules = PhoneRules(),
+    post: (AlertEvent) -> Boolean = { true },
+): Pair<IncidentBook, List<AlertEvent>> {
     val sample = IncidentPolicy.parse(status)
-    val muted = sample.muted || locallyMuted
 
     // No sample in this envelope: freeze everything, touch nothing.
     if (sample.ts == 0L || sample.ts < book.lastTs) return book to emptyList()
@@ -186,46 +235,112 @@ internal fun evaluate(book: IncidentBook, status: JsonObject, locallyMuted: Bool
     if (sample.ts == book.lastTs && sample.now - sample.ts <= IncidentPolicy.STALE_SERVER_LIMIT) return book to emptyList()
 
     val events = mutableListOf<AlertEvent>()
+    val history = mutableListOf<IncidentHistoryEntry>()
     val active = LinkedHashMap(book.active)
+
+    /** Why this level must stay silent, in the order the server and user rules apply. */
+    fun suppression(level: AlertLevel): String? = when {
+        sample.muted -> OUTCOME_SERVER_MUTED
+        rules.quietAt(sample.now) && !(level == AlertLevel.Critical && rules.criticalBypass) -> OUTCOME_SUPPRESSED
+        locallyMuted && level != AlertLevel.Critical -> OUTCOME_MUTED
+        else -> null
+    }
+
+    fun addHistory(time: Long, metric: String, level: AlertLevel, outcome: String) {
+        history += IncidentHistoryEntry(time, metric, level, outcome)
+    }
+
+    /**
+     * Applies one notification decision. Suppressed decisions are recorded once per level so
+     * catch-up cannot duplicate history; posts are attempted once per level so a failed post is
+     * never assumed delivered and never repeats on every sample.
+     */
+    fun decide(
+        record: IncidentRecord,
+        key: String,
+        metric: String,
+        level: AlertLevel,
+        text: String,
+        time: Long,
+    ): IncidentRecord {
+        // Never evaluate suppression for a level that was already delivered or attempted: entering
+        // quiet hours on an unchanged incident must not create a phantom suppressed entry. Recovery
+        // is exempt because it is a clear, not an escalation, and the caller removes it.
+        if (level != AlertLevel.Recovery &&
+            (rank(level) <= rank(record.attemptedLevel) || rank(level) <= rank(record.deliveredLevel))) {
+            return record
+        }
+        val reason = suppression(level)
+        if (level == AlertLevel.Recovery) {
+            // The caller removes the incident afterwards, so a clear is recorded and delivered at
+            // most once and only when the opening was announced.
+            if (reason != null) {
+                addHistory(time, metric, level, reason)
+                return record
+            }
+            val event = AlertEvent(key, level, text)
+            val delivered = post(event)
+            if (delivered) events += event
+            addHistory(time, metric, level, if (delivered) OUTCOME_DELIVERED else OUTCOME_BLOCKED)
+            return record.copy(decidedLevel = maxLevel(record.decidedLevel, level))
+        }
+        if (reason != null) {
+            if (rank(level) > rank(record.decidedLevel)) {
+                addHistory(time, metric, level, reason)
+                return record.copy(decidedLevel = maxLevel(record.decidedLevel, level))
+            }
+            return record
+        }
+        val event = AlertEvent(key, level, text)
+        val delivered = post(event)
+        if (delivered) events += event
+        addHistory(time, metric, level, if (delivered) OUTCOME_DELIVERED else OUTCOME_BLOCKED)
+        return record.copy(
+            attemptedLevel = maxLevel(record.attemptedLevel, level),
+            decidedLevel = maxLevel(record.decidedLevel, level),
+            delivered = if (delivered) time else record.delivered,
+            deliveredLevel = if (delivered) maxLevel(record.deliveredLevel, level) else record.deliveredLevel,
+        )
+    }
 
     // --- Server sampler staleness, keyed on envelope freshness, never on the host state. ---
     val stale = sample.now - sample.ts > IncidentPolicy.STALE_SERVER_LIMIT
     when (val server = active[KEY_SERVER]) {
         null -> if (stale) {
-            var record = IncidentRecord(
+            val record = IncidentRecord(
                 level = AlertLevel.Critical.name, since = sample.now, lastObserved = sample.now,
                 detail = "last sample ${sample.now - sample.ts}s old",
             )
-            if (!muted) {
-                record = record.copy(delivered = sample.now, deliveredLevel = AlertLevel.Critical.name)
-                events += AlertEvent(KEY_SERVER, AlertLevel.Critical, "Server samples are stale — no fresh sample for ${sample.now - sample.ts}s.")
-            }
-            active[KEY_SERVER] = record
+            active[KEY_SERVER] = decide(
+                record, KEY_SERVER, METRIC_SAMPLER, AlertLevel.Critical,
+                "Server samples are stale — no fresh sample for ${sample.now - sample.ts}s.", sample.now,
+            )
         }
         else -> when {
             stale -> {
-                var record = server.copy(lastObserved = sample.now)
-                // The opening happened during a mute; report it once once unmuted, while still stale.
-                if (!muted && server.deliveredLevel == null) {
-                    record = record.copy(delivered = sample.now, deliveredLevel = AlertLevel.Critical.name)
-                    events += AlertEvent(KEY_SERVER, AlertLevel.Critical, "Server samples are stale — no fresh sample for ${sample.now - sample.ts}s.")
-                }
-                active[KEY_SERVER] = record
+                val record = server.copy(lastObserved = sample.now)
+                active[KEY_SERVER] = decide(
+                    record, KEY_SERVER, METRIC_SAMPLER, AlertLevel.Critical,
+                    "Server samples are stale — no fresh sample for ${sample.now - sample.ts}s.", sample.now,
+                )
             }
             else -> {
                 // Fresh envelope clears the staleness incident.
                 active.remove(KEY_SERVER)
-                if (server.announced && !muted) {
-                    events += AlertEvent(KEY_SERVER, AlertLevel.Recovery, "Server samples are fresh again after ${sample.now - server.since}s.")
+                if (server.announced) {
+                    decide(
+                        server, KEY_SERVER, METRIC_SAMPLER, AlertLevel.Recovery,
+                        "Server samples are fresh again after ${sample.now - server.since}s.", sample.now,
+                    )
                 }
             }
         }
     }
     // A stale envelope evaluates nothing else: resources and disks below only ever run on a fresh,
     // unseen ts. The seen ts still advances so the next sample is never treated as a repeat.
-    if (stale) return incidentBook(book, active, sample.ts, events, sample.now)
+    if (stale) return incidentBook(book, active, sample.ts, events, history, sample.now)
 
-    // --- ONE combined CPU/RAM incident: the worse reading drives severity. ---
+    // --- ONE combined CPU/RAM incident: the worse enabled reading drives severity. ---
     fun levelOf(value: Double, warning: Double): AlertLevel? = when {
         value >= sample.critical -> AlertLevel.Critical
         value >= sample.danger -> AlertLevel.Danger
@@ -233,118 +348,169 @@ internal fun evaluate(book: IncidentBook, status: JsonObject, locallyMuted: Bool
         else -> null
     }
 
-    val cpuLevel = sample.cpu?.let { levelOf(it, sample.cpuWarning) }
-    val ramLevel = sample.ram?.let { levelOf(it, sample.ramWarning) }
-    val measured = listOfNotNull(cpuLevel, ramLevel).maxByOrNull(::rank)
-    val key = KEY_RESOURCES
+    val cpuEnabled = rules.cpu
+    val ramEnabled = rules.ram
+    if (cpuEnabled || ramEnabled) {
+        val cpuValue = if (cpuEnabled) sample.cpu else null
+        val ramValue = if (ramEnabled) sample.ram else null
+        val cpuLevel = cpuValue?.let { levelOf(it, sample.cpuWarning) }
+        val ramLevel = ramValue?.let { levelOf(it, sample.ramWarning) }
+        val measured = listOfNotNull(cpuLevel, ramLevel).maxByOrNull(::rank)
+        val metric = resourceMetric(cpuEnabled, ramEnabled, cpuLevel, ramLevel)
+        val readings = listOfNotNull(
+            if (cpuEnabled) "CPU ${reading(cpuValue)}" else null,
+            if (ramEnabled) "RAM ${reading(ramValue)}" else null,
+        ).joinToString(", ")
+        val key = KEY_RESOURCES
 
-    if (measured == null) {
-        val existing = active[key]
-        when {
-            existing == null -> Unit
-            // Any missing reading cannot verify health: freeze, never recover on missing data.
-            sample.cpu == null || sample.ram == null -> active[key] = existing.copy(healthySince = null, warningSince = null)
-            else -> {
-                val healthy = sample.cpu <= (sample.cpuWarning - IncidentPolicy.RECOVERY_MARGIN).coerceAtLeast(0.0) &&
-                    sample.ram <= (sample.ramWarning - IncidentPolicy.RECOVERY_MARGIN).coerceAtLeast(0.0)
-                if (healthy) {
-                    val healthySince = existing.healthySince ?: sample.ts
-                    if (sample.ts - healthySince >= IncidentPolicy.RECOVERY_HOLD) {
-                        active.remove(key)
-                        if (existing.announced && !muted) {
-                            events += AlertEvent(
-                                key, AlertLevel.Recovery,
-                                "Resources recovered after ${sample.ts - existing.since}s (peak CPU ${reading(existing.peakCpu)}, RAM ${reading(existing.peakRam)}).",
-                            )
+        if (measured == null) {
+            val existing = active[key]
+            when {
+                existing == null -> Unit
+                // Any missing enabled reading cannot verify health: freeze, never recover.
+                (!cpuEnabled || cpuValue != null) && (!ramEnabled || ramValue != null) -> {
+                    val healthy = (!cpuEnabled ||
+                        cpuValue!! <= (sample.cpuWarning - IncidentPolicy.RECOVERY_MARGIN).coerceAtLeast(0.0)) &&
+                        (!ramEnabled ||
+                            ramValue!! <= (sample.ramWarning - IncidentPolicy.RECOVERY_MARGIN).coerceAtLeast(0.0))
+                    if (healthy) {
+                        val healthySince = existing.healthySince ?: sample.ts
+                        if (sample.ts - healthySince >= IncidentPolicy.RECOVERY_HOLD) {
+                            active.remove(key)
+                            if (existing.announced) {
+                                decide(
+                                    existing, key, metric, AlertLevel.Recovery,
+                                    "Resources recovered after ${sample.ts - existing.since}s (peak CPU ${reading(existing.peakCpu)}, RAM ${reading(existing.peakRam)}).",
+                                    sample.ts,
+                                )
+                            }
+                        } else {
+                            active[key] = existing.copy(lastObserved = sample.ts, healthySince = healthySince, warningSince = null)
                         }
                     } else {
-                        active[key] = existing.copy(lastObserved = sample.ts, healthySince = healthySince, warningSince = null)
+                        active[key] = existing.copy(lastObserved = sample.ts, healthySince = null, warningSince = null)
                     }
-                } else {
-                    active[key] = existing.copy(lastObserved = sample.ts, healthySince = null, warningSince = null)
                 }
+                else -> active[key] = existing.copy(lastObserved = sample.ts, healthySince = null, warningSince = null)
             }
-        }
-    } else {
-        val existing = active[key]
-        var record: IncidentRecord
-        if (existing == null) {
-            record = IncidentRecord(
-                level = measured.name, since = sample.ts, lastObserved = sample.ts,
-                detail = "CPU ${reading(sample.cpu)}, RAM ${reading(sample.ram)}",
-                peakCpu = sample.cpu, peakRam = sample.ram, warningSince = sample.ts,
-            )
         } else {
-            record = existing.copy(
-                lastObserved = sample.ts,
-                healthySince = null,
-                warningSince = existing.warningSince ?: sample.ts,
-                peakCpu = listOfNotNull(existing.peakCpu, sample.cpu).maxOrNull(),
-                peakRam = listOfNotNull(existing.peakRam, sample.ram).maxOrNull(),
-                detail = "CPU ${reading(sample.cpu)}, RAM ${reading(sample.ram)}",
-                level = maxLevel(existing.level, measured),
-            )
+            val existing = active[key]
+            var record = if (existing == null) {
+                IncidentRecord(
+                    level = measured.name, since = sample.ts, lastObserved = sample.ts,
+                    detail = readings, peakCpu = sample.cpu, peakRam = sample.ram, warningSince = sample.ts,
+                )
+            } else {
+                existing.copy(
+                    lastObserved = sample.ts,
+                    healthySince = null,
+                    warningSince = existing.warningSince ?: sample.ts,
+                    peakCpu = listOfNotNull(existing.peakCpu, sample.cpu).maxOrNull(),
+                    peakRam = listOfNotNull(existing.peakRam, sample.ram).maxOrNull(),
+                    detail = readings,
+                    level = maxLevel(existing.level, measured),
+                )
+            }
+            // Delivery decision for this sample, on Warning channel rules.
+            val holdServed = measured != AlertLevel.Warning ||
+                sample.ts - (record.warningSince ?: sample.ts) >= IncidentPolicy.WARNING_HOLD
+            if (holdServed && rank(measured) > rank(record.deliveredLevel)) {
+                record = decide(
+                    record, key, metric, measured,
+                    "Resources at $readings (${measured.name.lowercase()}).", sample.ts,
+                )
+            }
+            active[key] = record
         }
-        // Delivery decision for this sample, on Warning channel rules.
-        val holdServed = measured != AlertLevel.Warning || sample.ts - (record.warningSince ?: sample.ts) >= IncidentPolicy.WARNING_HOLD
-        val higherThanDelivered = record.deliveredLevel?.let { rank(measured) > rank(it) } ?: true
-        if (!muted && holdServed && higherThanDelivered) {
-            record = record.copy(
-                delivered = sample.ts,
-                deliveredLevel = measured.name,
-            )
-            events += AlertEvent(key, measured, "Resources at CPU ${reading(sample.cpu)}, RAM ${reading(sample.ram)} (${measured.name.lowercase()}).")
-        }
-        active[key] = record
     }
 
     // --- Per-disk incidents on the Warning channel; crossing back below limit - 5 recovers. ---
-    for ((mount, value) in sample.disks) {
-        val disk = diskKey(mount)
-        val existing = active[disk]
-        val over = value >= sample.disk
-        val recovered = value < sample.disk - IncidentPolicy.RECOVERY_MARGIN
-        when {
-            existing == null && over -> {
-                var record = IncidentRecord(
-                    level = AlertLevel.Warning.name, since = sample.ts, lastObserved = sample.ts,
-                    detail = "Disk $mount ${percent(value)}%",
-                )
-                if (!muted) {
-                    record = record.copy(delivered = sample.ts, deliveredLevel = AlertLevel.Warning.name)
-                    events += AlertEvent(disk, AlertLevel.Warning, "Disk $mount is ${percent(value)}% (limit ${percent(sample.disk)}%).")
+    if (rules.disk) {
+        for ((mount, value) in sample.disks) {
+            val disk = diskKey(mount)
+            val existing = active[disk]
+            val over = value >= sample.disk
+            val recovered = value < sample.disk - IncidentPolicy.RECOVERY_MARGIN
+            when {
+                existing == null && over -> {
+                    val record = IncidentRecord(
+                        level = AlertLevel.Warning.name, since = sample.ts, lastObserved = sample.ts,
+                        detail = "Disk $mount ${percent(value)}%",
+                    )
+                    active[disk] = decide(
+                        record, disk, METRIC_DISK, AlertLevel.Warning,
+                        "Disk $mount is ${percent(value)}% (limit ${percent(sample.disk)}%).", sample.ts,
+                    )
                 }
-                active[disk] = record
-            }
-            existing != null && !recovered -> {
-                // Inside the incident band (limit - 5 .. 100): dedupe, no reminders.
-                var record = existing.copy(lastObserved = sample.ts, detail = "Disk $mount ${percent(value)}%")
-                if (over && !muted && existing.deliveredLevel == null) {
-                    // Opening was suppressed by a mute; deliver once while still over.
-                    record = record.copy(delivered = sample.ts, deliveredLevel = AlertLevel.Warning.name)
-                    events += AlertEvent(disk, AlertLevel.Warning, "Disk $mount is ${percent(value)}% (limit ${percent(sample.disk)}%).")
+                existing != null && !recovered -> {
+                    // Inside the incident band (limit - 5 .. 100): dedupe, no reminders.
+                    var record = existing.copy(lastObserved = sample.ts, detail = "Disk $mount ${percent(value)}%")
+                    if (over && rank(AlertLevel.Warning) > rank(record.deliveredLevel)) {
+                        // Opening was suppressed; deliver once while still over.
+                        record = decide(
+                            record, disk, METRIC_DISK, AlertLevel.Warning,
+                            "Disk $mount is ${percent(value)}% (limit ${percent(sample.disk)}%).", sample.ts,
+                        )
+                    }
+                    active[disk] = record
                 }
-                active[disk] = record
-            }
-            existing != null && recovered -> {
-                active.remove(disk)
-                if (existing.announced && !muted) {
-                    events += AlertEvent(disk, AlertLevel.Recovery, "Disk $mount is back to ${percent(value)}% after ${sample.ts - existing.since}s.")
+                existing != null && recovered -> {
+                    active.remove(disk)
+                    if (existing.announced) {
+                        decide(
+                            existing, disk, METRIC_DISK, AlertLevel.Recovery,
+                            "Disk $mount is back to ${percent(value)}% after ${sample.ts - existing.since}s.", sample.ts,
+                        )
+                    }
                 }
             }
         }
     }
     // A disk absent from this envelope has no measurement: its record freezes until it reappears.
 
-    return incidentBook(book, active, sample.ts, events)
+    return incidentBook(book, active, sample.ts, events, history)
 }
 
-private fun incidentBook(book: IncidentBook, active: Map<String, IncidentRecord>, ts: Long, events: List<AlertEvent>,
-                         eventTime: Long = ts): Pair<IncidentBook, List<AlertEvent>> {
+/** Sanitized history metric for the combined CPU/RAM incident; never includes readings or mounts. */
+private fun resourceMetric(
+    cpuEnabled: Boolean,
+    ramEnabled: Boolean,
+    cpuLevel: AlertLevel?,
+    ramLevel: AlertLevel?,
+): String = when {
+    cpuEnabled && ramEnabled -> when {
+        cpuLevel == null && ramLevel == null -> METRIC_RESOURCES
+        cpuLevel == null -> METRIC_RAM
+        ramLevel == null -> METRIC_CPU
+        rank(cpuLevel) > rank(ramLevel) -> METRIC_CPU
+        rank(ramLevel) > rank(cpuLevel) -> METRIC_RAM
+        else -> METRIC_RESOURCES
+    }
+    cpuEnabled -> METRIC_CPU
+    else -> METRIC_RAM
+}
+
+private fun incidentBook(
+    book: IncidentBook,
+    active: Map<String, IncidentRecord>,
+    ts: Long,
+    events: List<AlertEvent>,
+    history: List<IncidentHistoryEntry> = emptyList(),
+    eventTime: Long = ts,
+): Pair<IncidentBook, List<AlertEvent>> {
     val event = events.lastOrNull()
-    return book.copy(active = active, lastTs = ts, lastSummary = event?.text ?: book.lastSummary,
-        lastEventKey = event?.key ?: book.lastEventKey, lastEventLevel = event?.level ?: book.lastEventLevel,
-        lastEventTime = if (event != null) eventTime else book.lastEventTime) to events
+    val retained = if (history.isEmpty()) book.history
+    else (book.history + history).sortedWith(compareBy(IncidentHistoryEntry::time))
+        .takeLast(HISTORY_LIMIT)
+    return book.copy(
+        active = active,
+        lastTs = ts,
+        lastSummary = event?.text ?: book.lastSummary,
+        lastEventKey = event?.key ?: book.lastEventKey,
+        lastEventLevel = event?.level ?: book.lastEventLevel,
+        lastEventTime = if (event != null) eventTime else book.lastEventTime,
+        history = retained,
+    ) to events
 }
 
 private val bookJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }

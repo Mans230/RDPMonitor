@@ -21,7 +21,7 @@ import java.util.UUID
 
 internal enum class CheckResult { Disabled, Checked, Failed }
 internal data class PhoneAlertState(val enabled: String?, val server: String?, val book: IncidentBook,
-    val checked: Long, val mutedUntil: Long, val message: String?)
+    val checked: Long, val mutedUntil: Long, val message: String?, val rules: PhoneRules = PhoneRules())
 
 /** Single process, one explicit server subscription. No credentials in alert storage, intents or WorkData. */
 internal object PhoneAlerts {
@@ -35,27 +35,63 @@ internal object PhoneAlerts {
         it.profileId == profile.id && it.origin == profile.origin && it.expiresAt > System.currentTimeMillis()
     }
 
+    // Keep rules when the single live subscription moves. The origin and account must match
+    // even if a profile id is reused. Session removal deletes the matching entry.
+    @kotlinx.serialization.Serializable
+    private data class SavedRules(val owner: String, val origin: String, val rules: PhoneRules)
+    private fun rules(p: SharedPreferences, owner: String, profile: ServerProfile): PhoneRules =
+        p.getString("rules:${profile.id}", null)?.let { json.decodeFromString<SavedRules>(it) }
+            ?.takeIf { it.owner == owner && it.origin == profile.origin }?.rules ?: PhoneRules()
+
+    @Synchronized fun saveRules(c: Context, profile: ServerProfile, previous: PhoneRules, updated: PhoneRules): String? {
+        val store = DeviceStore(c)
+        val owner = store.accountOwner() ?: return "Sign in again. Rules were not saved."
+        if (profile !in store.profiles() || session(store, profile)?.scope != "administration")
+            return "Reconnect with administration approval. Rules were not saved."
+        val p = prefs(c)
+        if (rules(p, owner, profile) != previous) return "Rules changed. Review the current values again."
+        val editor = p.edit().putString("rules:${profile.id}", json.encodeToString(SavedRules(owner, profile.origin, updated)))
+        if (p.getString("owner", null) == owner && p.getString("id", null) == profile.id && p.getString("origin", null) == profile.origin) {
+            val book = book(p)
+            val active = book.active.filterKeys { key ->
+                when {
+                    key == KEY_RESOURCES -> previous.cpu == updated.cpu && previous.ram == updated.ram
+                    key.startsWith("disk:") -> previous.disk == updated.disk
+                    else -> true
+                }
+            }
+            if (active.size != book.active.size) editor.putString("book", json.encodeToString(book.copy(active = active)))
+        }
+        return if (editor.commit()) null else "Could not persist phone rules. Check storage and retry."
+    }
+
     @Synchronized fun state(c: Context, profile: ServerProfile?): PhoneAlertState {
         val p = prefs(c)
-        if (DeviceStore(c).accountOwner() != p.getString("owner", null) || profile == null)
+        val owner = DeviceStore(c).accountOwner()
+        if (owner == null || profile == null)
             return PhoneAlertState(null, null, IncidentBook(), 0, 0, null)
+        val rules = rules(p, owner, profile)
+        if (owner != p.getString("owner", null)) return PhoneAlertState(null, null, IncidentBook(), 0, 0, null, rules)
         val mine = profile.id == p.getString("id", null) && profile.origin == p.getString("origin", null)
         return PhoneAlertState(enabledId(c), p.getString("name", null), if (mine) book(p) else IncidentBook(),
             if (mine) p.getLong("checked", 0) else 0, if (mine) p.getLong("mute", 0) else 0,
-            if (mine) p.getString("message", null) else null)
+            if (mine) p.getString("message", null) else null, rules)
     }
 
-    @Synchronized fun enable(c: Context, profile: ServerProfile): String? {
+    @Synchronized fun enable(c: Context, profile: ServerProfile, expectedEnabled: String?): String? {
         val store = DeviceStore(c)
         val owner = store.accountOwner() ?: return "Sign in to enable alerts."
-        if (profile !in store.profiles() || session(store, profile) == null) return "Reconnect this server first."
+        val current = session(store, profile)
+        if (profile !in store.profiles() || current == null) return "Reconnect this server first."
+        if (current.scope != "administration") return "Administration approval is required to change this subscription."
         if (!AlertNotifications.allowed(c)) return "Allow RDPMonitor notifications in Android settings."
         val p = prefs(c)
+        if (enabledId(c) != expectedEnabled) return "Subscription changed. Review the current server again."
         val editor = p.edit()
         if (owner != p.getString("owner", null) || profile.id != p.getString("id", null) || profile.origin != p.getString("origin", null)) {
             if (enabledId(c) != null) disable(c)
             AlertNotifications.clear(c, null)
-            editor.clear()
+            for (key in listOf("book", "mute", "checked", "message")) editor.remove(key)
         }
         editor.putString("owner", owner).putString("id", profile.id).putString("name", profile.name)
             .putString("origin", profile.origin).putString("generation", UUID.randomUUID().toString())
@@ -68,7 +104,15 @@ internal object PhoneAlerts {
         return null
     }
 
-    @Synchronized fun disable(c: Context) {
+    @Synchronized fun disableSelected(c: Context, profile: ServerProfile): String? {
+        if (enabledId(c) != profile.id || notificationTarget(c, profile.id) != profile ||
+            session(DeviceStore(c), profile)?.scope != "administration" || prefs(c).getString("origin", null) != profile.origin)
+            return "Subscription or approval changed. No alerts were disabled."
+        disable(c)
+        return null
+    }
+
+    @Synchronized private fun disable(c: Context) {
         val id = enabledId(c) ?: return
         prefs(c).edit().remove("enabled").remove("generation").remove("mute").apply()
         c.stopService(Intent(c, LiveAlertService::class.java)); AlertWork.cancel(c)
@@ -78,19 +122,28 @@ internal object PhoneAlerts {
     /** Called at the local session-removal boundary, including account sign-out and profile removal. */
     @Synchronized fun sessionEnding(c: Context, id: String?) {
         val p = prefs(c)
+        if (id != null) p.edit().remove("rules:$id").apply()
         if (id != null && id != p.getString("id", null)) {
             AlertNotifications.clear(c, id)
             return
         }
         disable(c)
-        p.edit().clear().apply()
+        if (id == null) p.edit().clear().apply()
+        else {
+            val edit = p.edit()
+            for (key in p.all.keys) if (!key.startsWith("rules:")) edit.remove(key)
+            edit.apply()
+        }
         AlertNotifications.clear(c, id)
     }
 
-    @Synchronized fun mute(c: Context, profile: ServerProfile, hours: Int) {
+    @Synchronized fun mute(c: Context, profile: ServerProfile, hours: Int): String? {
         require(hours in setOf(0, 1, 8, 24))
-        if (enabledId(c) == profile.id && notificationTarget(c, profile.id) == profile)
-            prefs(c).edit().putLong("mute", if (hours == 0) 0 else System.currentTimeMillis() + hours * 3_600_000L).apply()
+        if (enabledId(c) != profile.id || notificationTarget(c, profile.id) != profile ||
+            session(DeviceStore(c), profile)?.scope != "administration" || prefs(c).getString("origin", null) != profile.origin)
+            return "Subscription or approval changed. Mute was not updated."
+        return if (prefs(c).edit().putLong("mute", if (hours == 0) 0 else System.currentTimeMillis() + hours * 3_600_000L).commit()) null
+            else "Could not persist the mute setting."
     }
 
     fun notificationTarget(c: Context, id: String?): ServerProfile? {
@@ -106,8 +159,12 @@ internal object PhoneAlerts {
         val store = DeviceStore(c)
         val profile = store.profiles().find { it.id == id && it.origin == p.getString("origin", null) }
         val current = profile?.let { session(store, it) }
-        if (profile == null || current == null || store.accountOwner() != p.getString("owner", null) || !AlertNotifications.allowed(c)) {
+        if (profile == null || current == null || store.accountOwner() != p.getString("owner", null)) {
             sessionEnding(c, id); return null
+        }
+        if (!AlertNotifications.allowed(c)) {
+            disable(c) // Revoked Android permission isn't a logout. Keep history and reviewed rules.
+            return null
         }
         return Target(p.getString("generation", null) ?: return null, profile, current)
     }
@@ -132,14 +189,17 @@ internal object PhoneAlerts {
                         else "Update the private panel to support phone alert status.").apply()
                     return@synchronized CheckResult.Failed
                 }
-                val (next, events) = try { evaluate(book(p), status, p.getLong("mute", 0) > now) }
-                    catch (_: IllegalArgumentException) {
-                        edit.putString("message", "Invalid alert status. No incidents changed.").apply()
-                        return@synchronized CheckResult.Failed
-                    }
                 AlertNotifications.channels(c)
                 var channelBlocked = false
-                for (event in events) if (!AlertNotifications.post(c, requested.profile, event)) channelBlocked = true
+                val next = try {
+                    val phoneRules = rules(p, p.getString("owner", null) ?: return@synchronized CheckResult.Disabled, requested.profile)
+                    evaluate(book(p), status, p.getLong("mute", 0) > now, phoneRules) { event ->
+                        AlertNotifications.post(c, requested.profile, event).also { if (!it) channelBlocked = true }
+                    }.first
+                } catch (_: IllegalArgumentException) {
+                    edit.putString("message", "Invalid alert status. No incidents changed.").apply()
+                    return@synchronized CheckResult.Failed
+                }
                 edit.putString("book", json.encodeToString(next))
                     .putString("message", if (channelBlocked) "Android blocked an incident notification. Check channel settings." else null)
                     .apply()

@@ -111,6 +111,9 @@ available as a fallback and is required for administration.
   Commands, Updates and Access workflow outlines.
 - Foreground-only polling and retention of previous readings on refresh failure.
 - Keystore-encrypted native session storage and a tested PKCE callback boundary.
+- **More → Alerts** shows server thresholds, per-phone delivery rules and bounded
+  notification history. Monitoring grants can review rules; administration is
+  required to change them. See [alert rules and mute precedence](../docs/RESOURCE-NOTIFICATIONS.md#phone-alert-status-endpoint).
 
 
 On Windows, run `python rdp_suite.py bridge-check` to check the private HTTPS

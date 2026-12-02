@@ -45,12 +45,35 @@ RDPMonitor's `config.json` policy — never the raw config:
 - `muted` reports the monitor's `/mute` window from `config.json`
   (`muted_until` later than now). CPU/RAM share one incident and danger or
   critical severities notify immediately, while normal warnings must persist
-  for 120 seconds. Both server and phone mute suppress all incident notifications
-  on the phone. Muting the phone never changes Telegram delivery.
+  for 120 seconds. Server mute suppresses all notifications from this phone
+  feed, even critical incidents. The monitor's own Telegram delivery policy
+  is unchanged.
 
-In **More → Alerts**, enable one paired server, send a local test or mute
-delivery for 1, 8 or 24 hours. Tap an incident to open Overview, not a server
-command. Disable or sign out to stop background work.
+In **More → Alerts**, an administrator can enable one paired server or send a
+local test. Tap an incident to open Overview, not a server command. Disable or sign out to stop
+background work.
+
+Monitoring sessions can review server thresholds. With administration approval,
+review and confirm one CPU, RAM (1–100%) or disk (10–99%) threshold change at a
+time. The phone uses the existing server settings action and reads back policy;
+an unconfirmed result is not proof of a change. Danger and critical cutoffs are
+shown for reference.
+
+**Delivery on this phone** is separate from server policy. An administrator
+can select CPU, RAM and disk independently and configure quiet hours for the
+selected profile. The start minute is included; the end minute is excluded.
+An earlier end crosses midnight; equal endpoints are invalid. The saved named
+time zone follows its daylight-saving transitions, not the phone's travel zone.
+Critical bypass applies only to quiet hours. Manual phone mute (1, 8 or 24
+hours) suppresses non-critical alerts; neither option can bypass server mute.
+The feed contains resource and sampler incidents, not security events. None
+of these phone settings mute Telegram or server security alerts.
+
+Notification history shows the last 50 incident decisions, newest first.
+Each row shows time, metric, severity or recovery, and delivery or suppression
+outcome. It contains no session credentials or raw status documents. Switching
+the monitored server or ending its session clears the incident book. Saved
+phone rules survive process restart and subscription switches until sign-out.
 
 Live checks use a user-started `dataSync` foreground service. After Android's
 foreground time budget expires, WorkManager remains scheduled at a 15-minute
