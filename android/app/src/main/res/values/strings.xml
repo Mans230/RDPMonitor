@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">RDPMonitor</string>
+
+    <!-- Welcome / sign-in -->
+    <string name="welcome_headline">Your servers.\nOne place.</string>
+    <string name="action_get_started">Get started</string>
+    <string name="action_use_google_workspace">Use a Google workspace</string>
+    <string name="google_headline">Use a Google\nworkspace.</string>
+    <string name="action_continue_with_google">Continue with Google</string>
+    <string name="google_optional_note">Optional. Server access still requires owner approval.</string>
+    <string name="loading_signing_in">Signing in</string>
+    <string name="loading_signing_in_detail">Choose your Google account.</string>
+    <string name="loading_connecting">Connecting</string>
+
+    <!-- Connect / onboarding -->
+    <string name="connect_headline">Add your server.</string>
+    <string name="connect_intro">Enter the private HTTPS address shown in Pair Phone on Windows, or use its one-time link.</string>
+    <string name="action_paste_pairing_link">Paste pairing link</string>
+    <string name="field_server_name">Server name</string>
+    <string name="field_server_address">Server address</string>
+    <string name="placeholder_optional">Optional</string>
+    <string name="placeholder_server_address">https://server.example.net</string>
+    <string name="action_continue_in_browser">Continue in browser</string>
+    <string name="action_cancel_pairing">Cancel pairing</string>
+    <string name="action_connect_server">Connect server</string>
+    <string name="action_get_pairing_code">Get pairing code</string>
+    <string name="error_name_too_long">Use 60 characters or fewer for the name.</string>
+    <string name="error_invalid_private_address">Use your server\'s private HTTPS address.</string>
+    <string name="connect_busy">Finish the current server operation first.</string>
+    <string name="pair_code_title">Pair your phone</string>
+    <string name="pair_code_hint">Open Pair Phone on Windows and enter this code.</string>
+    <string name="approve_connection_title">Confirm connection</string>
+    <string name="approve_connection_hint">Match this code in the browser, then approve.</string>
+    <string name="action_copy_code">Copy code</string>
+    <string name="action_use_browser_approval">Use browser approval</string>
+    <string name="action_open_web_panel">Open web panel</string>
+    <string name="cd_saved_servers">Saved servers</string>
+    <string name="scope_administration">Administration</string>
+    <string name="scope_monitoring_only">Monitoring only</string>
+
+    <!-- Shell header / connection status -->
+    <string name="status_sample_data">Sample data</string>
+    <string name="status_stale">Stale</string>
+    <string name="status_readings_paused">Readings paused</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="no_server_connected">No server connected</string>
+    <string name="cd_go_back">Go back</string>
+    <string name="cd_account">Account</string>
+    <string name="cd_toggle_theme">Toggle theme</string>
+    <string name="cd_toggle_appearance">Toggle appearance</string>
+    <string name="cd_appearance">Appearance</string>
+    <string name="cd_refresh_readings">Refresh readings</string>
+    <string name="cd_server_connections">Server connections</string>
+
+    <!-- Bottom navigation dock -->
+    <string name="nav_overview">Overview</string>
+    <string name="nav_protection">Protection</string>
+    <string name="nav_backups">Backups</string>
+    <string name="nav_activity">Activity</string>
+    <string name="nav_more">More</string>
+
+    <!-- Overview -->
+    <string name="page_server_overview">Server overview</string>
+    <string name="metric_cpu">CPU</string>
+    <string name="metric_memory">Memory</string>
+    <string name="metric_ram">RAM</string>
+    <string name="metric_storage">Storage</string>
+    <string name="metric_storage_named">Storage %1$s</string>
+    <string name="metric_uptime">Server uptime</string>
+    <string name="requires_administration">Requires administration approval</string>
+    <string name="resource_history_title">Resource history</string>
+    <string name="segment_compare">Compare</string>
+    <string name="segment_30_min">30 min</string>
+    <string name="segment_24_hours">24 hours</string>
+    <string name="history_empty_window">No recorded readings in this window.</string>
+    <string name="history_chart_cpu_memory">CPU (strong line) and memory (muted line)</string>
+    <string name="history_chart_server_readings">Server readings</string>
+    <string name="history_samples_note">One-minute server samples. Missing readings remain gaps.</string>
+    <string name="row_network_bandwidth">Network &amp; bandwidth</string>
+    <string name="row_protection">Protection</string>
+    <string name="row_backups">Backups</string>
+    <string name="row_latest_backup_result">Latest backup result</string>
+    <string name="metric_download">Download</string>
+    <string name="metric_upload">Upload</string>
+
+    <!-- Shell notices / disconnected state -->
+    <string name="notice_stale_samples">The server is responding but has not sent a new monitoring sample in 15 seconds.</string>
+    <string name="page_server_disconnected">Server disconnected</string>
+    <string name="disconnected_body">Choose a saved server to reconnect. No readings are displayed.</string>
+    <string name="action_server_connections">Server connections</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_sign_in_again">Sign in again</string>
+    <string name="operation_running">Running — view progress</string>
+    <string name="operation_result_ready">Result ready</string>
+    <string name="diagnostic_running">Diagnostic running · view status</string>
+
+    <!-- More directory -->
+    <string name="page_server_tools">Server tools</string>
+    <string name="field_search_functions">Search functions</string>
+    <string name="row_fleet">Fleet</string>
+    <string name="row_alerts">Alerts</string>
+    <string name="row_activity">Activity</string>
+    <string name="row_server_files">Server files</string>
+    <string name="action_hide_advanced_tools">Hide advanced tools</string>
+    <string name="action_advanced_tools">Advanced tools</string>
+    <string name="row_account">Account</string>
+    <string name="admin_badge">Admin</string>
+
+    <!-- Alerts -->
+    <string name="page_alerts">Alerts</string>
+    <string name="alerts_detail">Phone notifications</string>
+    <string name="action_enable_background_alerts">Enable background alerts</string>
+    <string name="action_send_test_notification">Send test notification</string>
+    <string name="action_disable_background_alerts">Disable background alerts</string>
+    <string name="action_android_notification_settings">Android notification settings</string>
+    <string name="action_server_telegram_alert_settings">Server Telegram alert settings</string>
+    <string name="alerts_note">Monitor one server on this phone. Android may defer periodic checks (15 minutes or longer).</string>
+    <string name="alerts_not_connected">Connect to a paired server to enable or test alerts.</string>
+
+    <!-- Alerts detail lines -->
+    <string name="alerts_live_checks_on">Live checks on · %1$s</string>
+    <string name="alerts_periodic_checks_on">Periodic checks on · %1$s</string>
+    <string name="alerts_currently_monitoring">Currently monitoring %1$s</string>
+    <string name="alerts_background_off">Background alerts off</string>
+    <string name="alerts_resume_live">Resume live checks</string>
+    <string name="alerts_monitor_instead">Monitor this server instead</string>
+    <string name="alerts_active">Active: %1$s</string>
+    <string name="alerts_last_incident">Last incident: %1$s</string>
+    <string name="alerts_last_check">Last check: %1$s</string>
+    <string name="alerts_none_observed">None observed</string>
+    <string name="alerts_none_recorded">None recorded</string>
+    <string name="alerts_not_checked_yet">Not checked yet</string>
+    <string name="alerts_muted_until">Muted on this phone until %1$s</string>
+    <string name="alerts_mute_this_phone">Mute this phone only</string>
+    <string name="alerts_mute_for_hours">Mute for %1$dh</string>
+    <string name="alerts_unmute_phone">Unmute phone</string>
+
+    <!-- Server workspace (account / connections) -->
+    <string name="page_account">Account</string>
+    <string name="frame_your_account">Your account</string>
+    <string name="account_this_device">This device</string>
+    <string name="account_google">Google account</string>
+    <string name="action_sign_out">Sign out</string>
+    <string name="frame_app_access">App access</string>
+    <string name="frame_your_servers">Your servers</string>
+    <string name="action_add_server">Add server</string>
+    <string name="servers_empty">No servers added yet.</string>
+    <string name="frame_selected_connection">Selected connection</string>
+    <string name="field_server">Server</string>
+    <string name="field_state">State</string>
+    <string name="status_connecting">Connecting</string>
+    <string name="action_reconnect">Reconnect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="remove_saved_server">Remove saved server</string>
+    <string name="action_done">Done</string>
+    <string name="remove_server_title">Remove %1$s?</string>
+    <string name="remove_server_body">Remove this saved connection from this workspace. The Windows server is unchanged.</string>
+    <string name="action_remove_server">Remove server</string>
+    <string name="disconnect_server_title">Disconnect %1$s?</string>
+    <string name="disconnect_server_body">End this server session. Your workspace and saved servers are kept.</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="cd_server_settings_for">Server settings for %1$s</string>
+    <!-- Resource history page -->
+    <string name="resource_history_detail">CPU and memory as the server reports them</string>
+    <string name="section_cpu_memory">CPU &amp; memory</string>
+    <string name="section_network_storage">Network &amp; storage</string>
+    <string name="history_live_live_note">Two-second live readings · missing samples stay as gaps</string>
+    <string name="history_recorded_note">One-minute recorded readings · missing samples stay as gaps</string>
+    <string name="history_legend_cpu">— CPU</string>
+    <string name="history_legend_memory">— Memory</string>
+    <string name="history_no_live_server">This server does not report live readings.</string>
+    <string name="history_no_live_window">No live readings in this window.</string>
+    <string name="history_disk_row">Disk %1$s</string>
+    <string name="history_free_suffix">%1$s free</string>
+
+    <!-- Sign-out dialog -->
+    <string name="sign_out_title">Sign out of RDPMonitor?</string>
+    <string name="sign_out_body">Ends this app\'s server sessions. Saved servers stay in this workspace on this device.</string>
+</resources>

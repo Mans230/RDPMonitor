@@ -17,9 +17,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.mans230.rdpmonitor.R
 import io.github.mans230.rdpmonitor.ui.theme.*
 
 val LocalOnboardingBack = staticCompositionLocalOf<() -> Unit> { {} }
@@ -34,17 +36,17 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
         Column(Modifier.widthIn(max = 410.dp).fillMaxSize().padding(horizontal = if (narrow) 20.dp else 24.dp, vertical = 24.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Icon(CossIcons.Server, null, Modifier.size(21.dp))
-                Text("RDPMonitor", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = if (narrow) 14.sp else 15.sp, letterSpacing = (-.4).sp))
+                Text(stringResource(R.string.app_name), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = if (narrow) 14.sp else 15.sp, letterSpacing = (-.4).sp))
                 actions()
                 val toggle = LocalToggleAppearance.current; val dark = LocalDarkAppearance.current
                 MotionIconButton(onClick = toggle, modifier = Modifier.size(44.dp).offset(x = 7.dp)) {
-                    Icon(if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, "Toggle appearance", Modifier.size(18.dp))
+                    Icon(if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, stringResource(R.string.cd_toggle_appearance), Modifier.size(18.dp))
                 }
             }
             if (onBack != null) {
                 Spacer(Modifier.height(30.dp))
                 MotionIconButton(onClick = onBack, modifier = Modifier.size(44.dp).offset(x = (-8).dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Go back", Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.cd_go_back), Modifier.size(18.dp))
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), content = content)
@@ -82,8 +84,8 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
     OnboardingScaffold(footer = {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             error?.let { Text(it, color = Signal) }
-            OnboardingPrimary("Get started", onStart)
-            if (onGoogle != null) CossTextButton(onClick = onGoogle) { Text("Use a Google workspace") }
+            OnboardingPrimary(stringResource(R.string.action_get_started), onStart)
+            if (onGoogle != null) CossTextButton(onClick = onGoogle) { Text(stringResource(R.string.action_use_google_workspace)) }
         }
     }) {
         OnboardingBody(bottomInset = 26, centered = true) {
@@ -91,7 +93,7 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
                 Image(serverArtwork(), null, Modifier.widthIn(max = 320.dp).fillMaxWidth().height(if (maxWidth < 310.dp) 215.dp else 240.dp))
             }
             Spacer(Modifier.height(if (narrow) 28.dp else 35.dp))
-            Box(Modifier.padding(start = 4.dp)) { OnboardingHeadline("Your servers.\nOne place.") }
+            Box(Modifier.padding(start = 4.dp)) { OnboardingHeadline(stringResource(R.string.welcome_headline)) }
         }
     }
 }
@@ -105,12 +107,12 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
         OnboardingBody(bottomInset = 65, centered = true) {
             Column(Modifier.padding(horizontal = 4.dp)) {
                 OnboardingMark(); Spacer(Modifier.height(28.dp))
-                OnboardingHeadline("Use a Google\nworkspace.")
+                OnboardingHeadline(stringResource(R.string.google_headline))
                 Spacer(Modifier.height(42.dp))
                 CossOutlinedButton(onClick = onSignIn, enabled = enabled, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                    Image(GoogleMark, null, Modifier.size(20.dp)); Spacer(Modifier.width(12.dp)); Text("Continue with Google")
+                    Image(GoogleMark, null, Modifier.size(20.dp)); Spacer(Modifier.width(12.dp)); Text(stringResource(R.string.action_continue_with_google))
                 }
-                Text("Optional. Server access still requires owner approval.", color = Muted)
+                Text(stringResource(R.string.google_optional_note), color = Muted)
                 error?.let { Spacer(Modifier.height(18.dp)); Text(it, color = Signal, style = MaterialTheme.typography.bodyMedium) }
             }
         }

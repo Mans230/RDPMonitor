@@ -100,15 +100,24 @@ class ShellHeaderTest {
     }
 
     @Test fun connectionStateWordingIsExclusiveAndLeadsTheCaption() {
-        assertEquals("Sample data", serverStatus(demo = true, connected = false, readingsStale = false, readingsPaused = false))
-        assertEquals("Stale", serverStatus(demo = false, connected = true, readingsStale = true, readingsPaused = true))
-        assertEquals("Readings paused", serverStatus(demo = false, connected = true, readingsStale = false, readingsPaused = true))
-        assertEquals("Connected", serverStatus(demo = false, connected = true, readingsStale = false, readingsPaused = false))
-        assertEquals("Disconnected", serverStatus(demo = false, connected = false, readingsStale = false, readingsPaused = false))
-        assertEquals("Connected", serverCaption("Connected", null))
-        val captioned = serverCaption("Connected", 1_795_650_000_000L)
-        assertTrue(captioned.startsWith("Connected · "))
-        assertTrue(captioned.length > "Connected".length)
+        lateinit var results: List<String>
+        ui.setContent {
+            RdpTheme {
+                results = listOf(
+                    serverStatus(demo = true, connected = false, readingsStale = false, readingsPaused = false),
+                    serverStatus(demo = false, connected = true, readingsStale = true, readingsPaused = true),
+                    serverStatus(demo = false, connected = true, readingsStale = false, readingsPaused = true),
+                    serverStatus(demo = false, connected = true, readingsStale = false, readingsPaused = false),
+                    serverStatus(demo = false, connected = false, readingsStale = false, readingsPaused = false),
+                    serverCaption("Connected", null),
+                    serverCaption("Connected", 1_795_650_000_000L))
+            }
+        }
+        ui.waitForIdle()
+        assertEquals(listOf("Sample data", "Stale", "Readings paused", "Connected", "Disconnected",
+            "Connected", "Connected · " + results[6].removePrefix("Connected · ")), results)
+        assertTrue(results[6].startsWith("Connected · "))
+        assertTrue(results[6].length > "Connected".length)
     }
 
     @Test fun failedLoginProtectionUsesReportedValuesOnly() {

@@ -9,7 +9,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.github.mans230.rdpmonitor.R
 import io.github.mans230.rdpmonitor.ui.components.*
 import io.github.mans230.rdpmonitor.ui.theme.*
 
@@ -51,28 +53,28 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
     val showFiles = matches("Server files upload download transfer")
     val showFleet = matches("Fleet saved servers cached readings")
     val showConnections = matches("Server connections")
-    PageTitle("Server tools", "")
-    CossField("Search functions", query, { query = it })
+    PageTitle(stringResource(R.string.page_server_tools), "")
+    CossField(stringResource(R.string.field_search_functions), query, { query = it })
     if (common.isNotEmpty() || showFleet || showNetwork || showAlerts || showFiles || showConnections || matches("Activity Events Running apps")) {
         CossPanel(inset = 14.dp) {
-            if (showFleet) DirectoryRow("Fleet", onClick = onFleet)
-            if (showAlerts) DirectoryRow("Alerts", onClick = onAlerts)
+            if (showFleet) DirectoryRow(stringResource(R.string.row_fleet), onClick = onFleet)
+            if (showAlerts) DirectoryRow(stringResource(R.string.row_alerts), onClick = onAlerts)
             common.forEach { feature ->
                 DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}"), administrationOnly = !administration && feature.requiresAdministration) { onFeature(feature) }
                 if (feature == Feature.Processes && showNetwork)
-                    DirectoryRow("Network & bandwidth", onClick = onBandwidth)
+                    DirectoryRow(stringResource(R.string.row_network_bandwidth), onClick = onBandwidth)
             }
-            if (showNetwork && Feature.Processes !in common) DirectoryRow("Network & bandwidth", onClick = onBandwidth)
-            if (showFiles) DirectoryRow("Server files", onClick = onFiles)
-            if (showConnections) DirectoryRow("Server connections", onClick = onConnections)
-            if (query.isNotBlank() && matches("Activity Events Running apps")) DirectoryRow("Activity", onClick = onActivity)
+            if (showNetwork && Feature.Processes !in common) DirectoryRow(stringResource(R.string.row_network_bandwidth), onClick = onBandwidth)
+            if (showFiles) DirectoryRow(stringResource(R.string.row_server_files), onClick = onFiles)
+            if (showConnections) DirectoryRow(stringResource(R.string.action_server_connections), onClick = onConnections)
+            if (query.isNotBlank() && matches("Activity Events Running apps")) DirectoryRow(stringResource(R.string.row_activity), onClick = onActivity)
         }
     }
     if (extras.isNotEmpty()) {
         val expanded = advanced || query.isNotBlank()
         CossPanel(inset = 14.dp) {
             if (query.isBlank()) CossTextButton(onClick = { advanced = !advanced }) {
-                Text(if (expanded) "Hide advanced tools" else "Advanced tools")
+                Text(if (expanded) stringResource(R.string.action_hide_advanced_tools) else stringResource(R.string.action_advanced_tools))
             }
             if (expanded) extras.forEach { feature ->
                 DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}"), administrationOnly = !administration && feature.requiresAdministration) { onFeature(feature) }
@@ -80,15 +82,15 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
         }
     }
     if (matches("Account") || matches("Appearance")) CossPanel(inset = 14.dp) {
-        if (matches("Account")) DirectoryRow("Account", onClick = account ?: onConnections)
-        if (matches("Appearance")) DirectoryRow("Appearance", onClick = appearance)
+        if (matches("Account")) DirectoryRow(stringResource(R.string.row_account), onClick = account ?: onConnections)
+        if (matches("Appearance")) DirectoryRow(stringResource(R.string.cd_appearance), onClick = appearance)
     }
 }
 
 @Composable internal fun DirectoryRow(title: String, modifier: Modifier = Modifier, administrationOnly: Boolean = false, onClick: () -> Unit) {
     Row(modifier.fillMaxWidth().motionClickable(onClick = onClick).heightIn(min = 48.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f))
-        if (administrationOnly) Text("Admin", Modifier.padding(end = 8.dp), color = Muted, style = MaterialTheme.typography.labelSmall)
+        if (administrationOnly) Text(stringResource(R.string.admin_badge), Modifier.padding(end = 8.dp), color = Muted, style = MaterialTheme.typography.labelSmall)
         Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Open $title", Modifier.size(18.dp), tint = Muted)
     }
 }

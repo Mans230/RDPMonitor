@@ -10,12 +10,14 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.mans230.rdpmonitor.*
+import io.github.mans230.rdpmonitor.R
 import io.github.mans230.rdpmonitor.core.security.*
 import io.github.mans230.rdpmonitor.core.storage.DeviceStore
 import io.github.mans230.rdpmonitor.ui.components.*
@@ -142,11 +144,11 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
                 }
                 EntryPage.Connection -> RdpApp(model, openBrowser, showShell = workspaceShell)
             }
-            if (signingIn) LoadingPage("Signing in", "Choose your Google account.")
-            else if (page == EntryPage.Connection && state.busy && state.snapshot == null) LoadingPage("Connecting", state.selected?.name.orEmpty())
+            if (signingIn) LoadingPage(stringResource(R.string.loading_signing_in), stringResource(R.string.loading_signing_in_detail))
+            else if (page == EntryPage.Connection && state.busy && state.snapshot == null) LoadingPage(stringResource(R.string.loading_connecting), state.selected?.name.orEmpty())
             invitation?.takeIf { !signingIn && !account }?.let { prompt ->
                 CossDialog(onDismissRequest = model::dismissInvitation,
-                    title = { Text("Confirm connection") }, text = {
+                    title = { Text(stringResource(R.string.approve_connection_title)) }, text = {
                         Text(prompt.invitation.origin.removePrefix("https://"))
                         Text(prompt.error ?: if (prompt.working) "Verifying the invitation with this server."
                             else "Allow this Android device to read monitoring data from this server.")
@@ -159,15 +161,15 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
                                 model.acceptInvitation()
                             }
                         }, enabled = !prompt.working && !state.actionBusy && !state.busy,
-                            modifier = Modifier.fillMaxWidth()) { Text(if (prompt.error == null) "Connect" else "Close") }
+                            modifier = Modifier.fillMaxWidth()) { Text(if (prompt.error == null) stringResource(R.string.action_connect_server) else stringResource(R.string.action_done)) }
                     }, dismissButton = {
                         if (prompt.error == null) CossOutlinedButton(onClick = model::dismissInvitation,
-                            enabled = !prompt.working, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+                            enabled = !prompt.working, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_cancel)) }
                     })
             }
-            if (account) CossDialog(onDismissRequest = { account = false }, title = { Text("Sign out of RDPMonitor?") }, text = {
+            if (account) CossDialog(onDismissRequest = { account = false }, title = { Text(stringResource(R.string.sign_out_title)) }, text = {
                 Text(profile?.email.orEmpty())
-                Text("Ends this app's server sessions. Saved servers stay in this workspace on this device.")
+                Text(stringResource(R.string.sign_out_body))
             }, confirmButton = {
                 CossButton(onClick = {
                     if (model.signOutApp()) {
@@ -176,8 +178,8 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
                         if (profile != null) scope.launch { runCatching { GoogleIdentity.clear(context) } }
                         model.appIdentityChanged(); owner = null; profile = null; workspaceShell = false; page = EntryPage.Welcome; account = false
                     }
-                }, enabled = !state.actionBusy && !state.busy, modifier = Modifier.fillMaxWidth().testTag("confirm-account-signout")) { Text("Sign out") }
-            }, dismissButton = { CossOutlinedButton(onClick = { account = false }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } })
+                }, enabled = !state.actionBusy && !state.busy, modifier = Modifier.fillMaxWidth().testTag("confirm-account-signout")) { Text(stringResource(R.string.action_sign_out)) }
+            }, dismissButton = { CossOutlinedButton(onClick = { account = false }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_cancel)) } })
         }
     }
 }

@@ -10,8 +10,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.mans230.rdpmonitor.R
 import io.github.mans230.rdpmonitor.core.model.ServerProfile
 import io.github.mans230.rdpmonitor.ui.components.*
 import java.text.DateFormat
@@ -59,13 +61,14 @@ import java.util.Date
     }
     fun time(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms))
     val mine = profile != null && state.enabled == profile.id
-    PageTitle("Alerts", "Phone notifications")
+    PageTitle(stringResource(R.string.page_alerts), stringResource(R.string.alerts_detail))
+    val serverName = state.server.orEmpty()
     CossPanel {
         Text(when {
-            mine && live -> "Live checks on · ${state.server}"
-            mine -> "Periodic checks on · ${state.server}"
-            state.enabled != null -> "Currently monitoring ${state.server}"
-            else -> "Background alerts off"
+            mine && live -> stringResource(R.string.alerts_live_checks_on, serverName)
+            mine -> stringResource(R.string.alerts_periodic_checks_on, serverName)
+            state.enabled != null -> stringResource(R.string.alerts_currently_monitoring, serverName)
+            else -> stringResource(R.string.alerts_background_off)
         })
         Text("Monitor one server on this phone. Android may defer periodic checks (15 minutes or longer).")
         if (!connected) Text("Connect to a paired server to enable or test alerts.")
@@ -86,7 +89,7 @@ import java.util.Date
         }, enabled = connected && administration && profile != null) { Text("Send test notification") }
         if (!allowed || feedback != null) CossTextButton(onClick = {
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-        }) { Text("Android notification settings") }
+        }) { Text(stringResource(R.string.action_android_notification_settings)) }
         feedback?.let { Text(it) }
     }
     if (profile != null) {
@@ -97,9 +100,9 @@ import java.util.Date
         }
     }
     CossPanel {
-        Text("Active: ${state.book.activeSummary ?: "None observed"}")
-        Text("Last incident: ${state.book.lastSummary ?: "None recorded"}")
-        Text("Last check: ${if (state.checked == 0L) "Not checked yet" else time(state.checked)}")
+        Text(stringResource(R.string.alerts_active, state.book.activeSummary ?: stringResource(R.string.alerts_none_observed)))
+        Text(stringResource(R.string.alerts_last_incident, state.book.lastSummary ?: stringResource(R.string.alerts_none_recorded)))
+        Text(stringResource(R.string.alerts_last_check, if (state.checked == 0L) stringResource(R.string.alerts_not_checked_yet) else time(state.checked)))
         state.message?.let { Text(it) }
     }
     CossPanel {

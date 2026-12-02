@@ -8,9 +8,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.mans230.rdpmonitor.AppState
 import io.github.mans230.rdpmonitor.RdpViewModel
+import io.github.mans230.rdpmonitor.R
 import io.github.mans230.rdpmonitor.core.model.ServerProfile
 import io.github.mans230.rdpmonitor.ui.components.*
 import io.github.mans230.rdpmonitor.ui.theme.*
@@ -24,17 +26,17 @@ import io.github.mans230.rdpmonitor.ui.theme.*
 }
 
 @Composable fun AccountContent(name: String, email: String, local: Boolean, onServers: () -> Unit, onSignOut: () -> Unit) {
-    PageTitle("Account", "")
-    CossFrame("Your account") { CossPanel {
-        Text(if (local) "This device" else name.ifBlank { "Google account" }, style = MaterialTheme.typography.titleMedium)
+    PageTitle(stringResource(R.string.page_account), "")
+    CossFrame(stringResource(R.string.frame_your_account)) { CossPanel {
+        Text(if (local) stringResource(R.string.account_this_device) else name.ifBlank { stringResource(R.string.account_google) }, style = MaterialTheme.typography.titleMedium)
         if (email.isNotBlank()) Text(email, color = Muted)
-        WorkspaceLink("Server connections", onServers)
+        WorkspaceLink(stringResource(R.string.action_server_connections), onServers)
         val appearance = appearanceAction()
-        WorkspaceLink("Appearance", appearance)
+        WorkspaceLink(stringResource(R.string.cd_appearance), appearance)
     } }
     Spacer(Modifier.height(18.dp))
-    CossFrame("App access") { CossPanel {
-        CossOutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) { Text("Sign out") }
+    CossFrame(stringResource(R.string.frame_app_access)) { CossPanel {
+        CossOutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_sign_out)) }
     } }
 }
 
@@ -44,10 +46,10 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     var inspected by remember { mutableStateOf<ServerProfile?>(null) }
     var removing by remember { mutableStateOf<ServerProfile?>(null) }
     var disconnecting by remember { mutableStateOf(false) }
-    PageTitle("Server connections", "")
+    PageTitle(stringResource(R.string.action_server_connections), "")
     Spacer(Modifier.height(18.dp))
-    CossFrame("Your servers", headerActions = { CossOutlinedButton(onClick = onAdd, enabled = available) { Text("Add server") } }) { CossPanel {
-        if (state.profiles.isEmpty()) Text("No servers added yet.", color = Muted)
+    CossFrame(stringResource(R.string.frame_your_servers), headerActions = { CossOutlinedButton(onClick = onAdd, enabled = available) { Text(stringResource(R.string.action_add_server)) } }) { CossPanel {
+        if (state.profiles.isEmpty()) Text(stringResource(R.string.servers_empty), color = Muted)
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("saved-servers-list")) { items(state.profiles, key = { it.id }) { server ->
             Row(Modifier.fillMaxWidth().testTag("server-${server.id}").heightIn(min = 56.dp).motionClickable(enabled = available) { inspected = server },
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -55,33 +57,33 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                     Text(server.name)
                     Text(server.origin.removePrefix("https://"), color = Muted, style = MaterialTheme.typography.bodySmall)
                 }
-                Icon(CossIcons.ArrowRight, "Server settings for ${server.name}", Modifier.size(18.dp))
+                Icon(CossIcons.ArrowRight, stringResource(R.string.cd_server_settings_for, server.name), Modifier.size(18.dp))
             }
         } }
     } }
     state.selected?.takeIf { current -> state.profiles.any { it.id == current.id } }?.let { server ->
         Spacer(Modifier.height(18.dp))
-        CossFrame("Selected connection") { CossPanel {
-            MetricRow("Server", server.name)
-            MetricRow("State", if (state.connected) "Connected" else if (state.busy) "Connecting" else "Disconnected")
-            CossOutlinedButton(onClick = { onReconnect(server) }, enabled = available) { Text("Reconnect") }
-            CossOutlinedButton(onClick = { disconnecting = true }, enabled = available && state.connected) { Text("Disconnect") }
+        CossFrame(stringResource(R.string.frame_selected_connection)) { CossPanel {
+            MetricRow(stringResource(R.string.field_server), server.name)
+            MetricRow(stringResource(R.string.field_state), if (state.connected) stringResource(R.string.status_connected) else if (state.busy) stringResource(R.string.status_connecting) else stringResource(R.string.status_disconnected))
+            CossOutlinedButton(onClick = { onReconnect(server) }, enabled = available) { Text(stringResource(R.string.action_reconnect)) }
+            CossOutlinedButton(onClick = { disconnecting = true }, enabled = available && state.connected) { Text(stringResource(R.string.action_disconnect)) }
         } }
     }
     inspected?.let { server ->
         CossDialog(onDismissRequest = { inspected = null }, title = { Text(server.name) }, text = {
             Text(server.origin, color = Muted)
-            WorkspaceLink("Reconnect", { inspected = null; onReconnect(server) }, available)
-            if (state.connected && state.selected?.id == server.id) WorkspaceLink("Disconnect", { inspected = null; disconnecting = true }, available)
-            WorkspaceLink("Remove saved server", { inspected = null; removing = server }, available)
-        }, confirmButton = { CossOutlinedButton(onClick = { inspected = null }, modifier = Modifier.fillMaxWidth()) { Text("Done") } })
+            WorkspaceLink(stringResource(R.string.action_reconnect), { inspected = null; onReconnect(server) }, available)
+            if (state.connected && state.selected?.id == server.id) WorkspaceLink(stringResource(R.string.action_disconnect), { inspected = null; disconnecting = true }, available)
+            WorkspaceLink(stringResource(R.string.remove_saved_server), { inspected = null; removing = server }, available)
+        }, confirmButton = { CossOutlinedButton(onClick = { inspected = null }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_done)) } })
     }
-    removing?.let { server -> CossDialog(onDismissRequest = { removing = null }, title = { Text("Remove ${server.name}?") },
-        text = { Text("Remove this saved connection from this workspace. The Windows server is unchanged.") },
-        confirmButton = { CossButton(onClick = { model.remove(server); removing = null }, enabled = available, modifier = Modifier.fillMaxWidth()) { Text("Remove server") } },
-        dismissButton = { CossOutlinedButton(onClick = { removing = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } }) }
-    if (disconnecting) CossDialog(onDismissRequest = { disconnecting = false }, title = { Text("Disconnect ${state.selected?.name}?") },
-        text = { Text("End this server session. Your workspace and saved servers are kept.") },
-        confirmButton = { CossButton(onClick = { model.disconnect(); disconnecting = false }, enabled = available, modifier = Modifier.fillMaxWidth()) { Text("Disconnect") } },
-        dismissButton = { CossOutlinedButton(onClick = { disconnecting = false }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } })
+    removing?.let { server -> CossDialog(onDismissRequest = { removing = null }, title = { Text(stringResource(R.string.remove_server_title, server.name)) },
+        text = { Text(stringResource(R.string.remove_server_body)) },
+        confirmButton = { CossButton(onClick = { model.remove(server); removing = null }, enabled = available, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_remove_server)) } },
+        dismissButton = { CossOutlinedButton(onClick = { removing = null }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_cancel)) } }) }
+    if (disconnecting) CossDialog(onDismissRequest = { disconnecting = false }, title = { Text(stringResource(R.string.disconnect_server_title, state.selected?.name.orEmpty())) },
+        text = { Text(stringResource(R.string.disconnect_server_body)) },
+        confirmButton = { CossButton(onClick = { model.disconnect(); disconnecting = false }, enabled = available, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_disconnect)) } },
+        dismissButton = { CossOutlinedButton(onClick = { disconnecting = false }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_cancel)) } })
 }
