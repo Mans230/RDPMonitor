@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
+import io.github.mans230.rdpmonitor.core.security.PHONE_INVITE_SCHEME
 import io.github.mans230.rdpmonitor.ui.AppEntry
 import io.github.mans230.rdpmonitor.ui.theme.RdpTheme
 import io.github.mans230.rdpmonitor.ui.components.AppearanceShell
@@ -17,9 +18,21 @@ class MainActivity: ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
         setContent { RdpTheme { AppearanceShell { AppEntry(model, ::openBrowser) } } }
-        if (savedInstanceState == null || model.hasPendingPairing()) intent?.dataString?.let(model::callback)
+        if (savedInstanceState == null || model.hasPendingPairing()) intent?.let(::handleLink)
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); intent.dataString?.let(model::callback) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleLink(intent) }
+
+    private fun handleLink(source: Intent) {
+        if (source.action != Intent.ACTION_VIEW) return
+        val link = source.data ?: return
+        // Do not retain an invitation or authorization code in the activity's Intent.
+        setIntent(Intent(this, MainActivity::class.java))
+        if (link.scheme != PHONE_INVITE_SCHEME) return
+        when (link.host) {
+            "pair" -> model.receivePairingLink(link.toString())
+            "auth" -> model.callback(link.toString())
+        }
+    }
     override fun onStart() { super.onStart(); model.foreground(true) }
     override fun onStop() { model.foreground(false); super.onStop() }
     private fun openBrowser(url: String) {

@@ -4,6 +4,7 @@ config.json.bak
 webconsole/webconsole_state.json
 webconsole/webconsole_audit.jsonl
 webconsole/webconsole_history.json
+webconsole/webconsole_app_history.sqlite3*
 webconsole/webconsole.pid
 webconsole/tls/
 *.pem
@@ -22,6 +23,7 @@ screenshots/
 # Runtime data
 audit.json
 blocked.json
+auto_bans.json
 history.json
 traffic.json
 alert_queue.json
@@ -53,3 +55,5 @@ webconsole/webconsole_audit.jsonl.*
 *.session-*
 image_state.json
 test-runtime/
+
+/mobile-transfers/

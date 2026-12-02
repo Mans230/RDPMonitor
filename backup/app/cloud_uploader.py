@@ -8,9 +8,16 @@ Then he chooses the destinations (remotes) From the tool interface — It can be
 import os
 import re
 import json
+import queue
+import threading
+from collections import deque
 import time
 import subprocess
 import shutil
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+from config_manager import CONFIG_LOCK, replace_config
 
 from logger_utils import log
 from i18n import tr
@@ -20,6 +27,7 @@ RCLONE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rcl
 # Path rclone.conf Actual user — Necessary for the tool to run as a service SYSTEM
 # (Account SYSTEM He has a folder AppData Different and will not find cloud accounts without it)
 RCLONE_CONFIG = ""
+_job_config = ContextVar("rclone_job_config", default=None)
 
 # No practical time limit for uploading (Large copies were failing after two hours)
 UPLOAD_TIMEOUT = 24 * 3600
@@ -60,25 +68,56 @@ def _detect_config_path():
     return ""
 
 
-def configure(cfg):
-    """Install path rclone.conf. He comes back True If a new path is discovered and added to cfg (Worth saving)."""
+def configure(cfg, active=None):
+    """Resolve the rclone config, then publish it with the settings it belongs to."""
     global RCLONE_CONFIG
     path = (cfg.get("cloud", {}).get("rclone_config") or "").strip()
-    if path and os.path.exists(path):
-        RCLONE_CONFIG = path
-        return False
-    detected = _detect_config_path()
+    detected = path if path and os.path.exists(path) else _detect_config_path()
     if path and not detected:
         log(tr("core.cloud.config_missing", path=path), "WARN")
-    RCLONE_CONFIG = detected or path
-    if detected and detected != path:
+    changed = bool(detected and detected != path)
+    if changed:
         cfg.setdefault("cloud", {})["rclone_config"] = detected
-        return True
-    return False
+    with CONFIG_LOCK:
+        RCLONE_CONFIG = detected or path
+        if active is not None:
+            replace_config(active, cfg)
+    return changed
+
+
+def config_path():
+    pinned = _job_config.get()
+    if pinned is not None:
+        return pinned[0]
+    return RCLONE_CONFIG or os.environ.get("RCLONE_CONFIG", "")
+
+
+@contextmanager
+def use_config(cfg, cancel_event=None):
+    path = (cfg.get("cloud", {}).get("rclone_config") or "").strip() or config_path()
+    token = _job_config.set((path, cancel_event))
+    try:
+        yield
+    finally:
+        _job_config.reset(token)
 
 
 def base_args():
-    return ["--config", RCLONE_CONFIG] if RCLONE_CONFIG else []
+    path = config_path()
+    return ["--config", path] if path else []
+
+
+def _cancel_event():
+    pinned = _job_config.get()
+    return pinned[1] if pinned is not None else None
+
+
+def _stop_process(proc):
+    try:
+        proc.kill()
+        proc.wait(timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def _run(args, timeout=7200):
@@ -92,9 +131,25 @@ def _run(args, timeout=7200):
     if os.name == "nt":
         kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              encoding="utf-8", errors="replace", **kwargs)
-        out = (proc.stdout or "") + (proc.stderr or "")
+        options = dict(text=True, encoding="utf-8", errors="replace", **kwargs)
+        cancel_event = _cancel_event()
+        if cancel_event is None:
+            proc = subprocess.run(cmd, capture_output=True, timeout=timeout, **options)
+            out = (proc.stdout or "") + (proc.stderr or "")
+        else:
+            if cancel_event.is_set():
+                return False, "rclone cancelled"
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
+            deadline = time.monotonic() + timeout
+            while True:
+                if cancel_event.is_set() or time.monotonic() >= deadline:
+                    _stop_process(proc)
+                    return False, "rclone cancelled" if cancel_event.is_set() else "rclone timed out"
+                try:
+                    out, _ = proc.communicate(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
         return proc.returncode == 0, out.strip()
     except subprocess.TimeoutExpired:
         return False, "rclone timed out (the operation took too long)"
@@ -111,32 +166,53 @@ def _run_progress(args, progress_cb=None, timeout=UPLOAD_TIMEOUT):
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+    cancel_event = _cancel_event()
+    if cancel_event is not None and cancel_event.is_set():
+        return False, "rclone cancelled"
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace", **kwargs)
     except Exception as e:
         return False, str(e)
-    out_lines = []
-    deadline = time.time() + timeout
-    try:
-        for line in proc.stdout:
-            out_lines.append(line)
-            if progress_cb:
-                m = re.search(r"(\d{1,3})\s*%", line)
-                if m:
-                    try:
-                        progress_cb(min(100, int(m.group(1))), "")
-                    except Exception:
-                        pass
-            if time.time() > deadline:
-                proc.kill()
-                return False, "rclone timed out"
-        proc.wait()
-    except Exception as e:
+
+    lines = queue.Queue()
+    out_lines = deque(maxlen=200)
+
+    def read_output():
         try:
-            proc.kill()
-        except Exception:
-            pass
+            with proc.stdout:
+                for line in proc.stdout:
+                    lines.put(line)
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=read_output, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    ended = False
+    try:
+        while not ended or proc.poll() is None:
+            if cancel_event is not None and cancel_event.is_set():
+                _stop_process(proc)
+                return False, "rclone cancelled"
+            if time.monotonic() >= deadline:
+                _stop_process(proc)
+                return False, "rclone timed out"
+            try:
+                line = lines.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if line is None:
+                ended = True
+                continue
+            out_lines.append(line)
+            m = re.search(r"(\d{1,3})\s*%", line) if progress_cb else None
+            if m:
+                try:
+                    progress_cb(min(100, int(m.group(1))), "")
+                except Exception:
+                    pass
+    except Exception as e:
+        _stop_process(proc)
         return False, str(e)
     return proc.returncode == 0, "".join(out_lines).strip()
 
@@ -184,7 +260,7 @@ def _clean(out):
 def upload_to_cloud(archive_path, cfg, progress_cb=None, verify=True):
     """Upload the archive to all activated destinations. Returns a list (remote, Success, Message)."""
     ccfg = cfg["cloud"]
-    remotes = ccfg.get("remotes", [])
+    remotes = _normalized_remotes(cfg)
     folder = ccfg.get("remote_folder", "VPS-Backups").strip("/")
     results = []
     seen_ids = {}
@@ -193,32 +269,27 @@ def upload_to_cloud(archive_path, cfg, progress_cb=None, verify=True):
         log(tr("core.cloud.no_remotes"), "WARN")
         return results
 
+    cancel_event = _cancel_event()
     for idx, remote in enumerate(remotes):
-        remote = remote.strip()
-        if not remote.endswith(":"):
-            remote += ":"
+        if cancel_event is not None and cancel_event.is_set():
+            break
         dest = f"{remote}{folder}"
         log(tr("core.cloud.uploading", name=os.path.basename(archive_path), dest=dest))
         if progress_cb:
             progress_cb(int(idx * 100 / len(remotes)), tr("core.cloud.uploading_progress", remote=remote))
-        try:
-            import backup_engine
-            backup_engine.mark_in_use(archive_path)  # Do not be deleted by another process during upload
-        except Exception:
-            pass
         def _local_cb(local_pct, _msg):
             if progress_cb:
                 overall = int((idx + local_pct / 100.0) * 100 / len(remotes))
                 progress_cb(overall, tr("core.cloud.uploading_progress", remote=remote))
 
-        ok, out = _run_progress(["copy", archive_path, dest, "--retries", "3",
-                                 "--low-level-retries", "10"],
-                                progress_cb=_local_cb, timeout=UPLOAD_TIMEOUT)
+        import backup_engine
+        backup_engine.mark_in_use(archive_path)
         try:
-            import backup_engine
+            ok, out = _run_progress(["copy", archive_path, dest, "--retries", "3",
+                                     "--low-level-retries", "10"],
+                                    progress_cb=_local_cb, timeout=UPLOAD_TIMEOUT)
+        finally:
             backup_engine.unmark_in_use(archive_path)
-        except Exception:
-            pass
         if not ok:
             if not os.path.exists(archive_path):
                 log(tr("core.cloud.source_vanished", name=os.path.basename(archive_path)), "ERROR")
@@ -242,7 +313,7 @@ def upload_to_cloud(archive_path, cfg, progress_cb=None, verify=True):
             elif fid:
                 seen_ids[fid] = remote
         results.append((remote, True, msg))
-        apply_retention(remote, cfg, keep_name=os.path.basename(archive_path))
+        # The scheduler prunes only after the complete backup job succeeds.
     return results
 
 
@@ -288,7 +359,10 @@ def get_share_link(archive_path, cfg):
     links = {}
     folder = cfg["cloud"].get("remote_folder", "VPS-Backups").strip("/")
     name = os.path.basename(archive_path)
+    cancel_event = _cancel_event()
     for remote in _normalized_remotes(cfg):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         ok, out = _run(["link", f"{remote}{folder}/{name}"], timeout=120)
         link = None
         if ok:

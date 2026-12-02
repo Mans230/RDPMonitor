@@ -413,6 +413,66 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(result["status"], "ok")
             self.assertEqual(result["checked"], 1)
 
+    def test_cloud_retention_requires_complete_delivery(self):
+        import backup_engine
+        import cloud_uploader
+        import config_manager
+
+        cases = [("ok", [("drive:", True, "verified")], "ok", True),
+                 ("partial", [("drive:", True, "verified")], "partial", False),
+                 ("ok", [], "partial", False),
+                 ("ok", [("drive:", False, "failed")], "partial", False)]
+        for archive_status, delivery, expected, prune in cases:
+            with self.subTest(archive=archive_status, delivery=delivery), tempfile.TemporaryDirectory() as td:
+                archive = Path(td) / "Backup_fixture.zip"
+                archive.write_bytes(b"fixture")
+                cfg = copy.deepcopy(config_manager.DEFAULT_CONFIG)
+                cfg["cloud"]["remotes"] = ["drive:"]
+                cfg["telegram"]["send_file"] = False
+                with mock.patch.object(backup_engine, "create_backup", return_value=([str(archive)], archive_status)), \
+                        mock.patch.object(backup_engine, "LAST_STATS", {"archive": str(archive), "count": 1, "verified": True}), \
+                        mock.patch.object(backup_engine, "cleanup_old_local"), \
+                        mock.patch.object(cloud_uploader, "is_available", return_value=True), \
+                        mock.patch.object(cloud_uploader, "upload_to_cloud", return_value=delivery), \
+                        mock.patch.object(cloud_uploader, "apply_retention") as retention, \
+                        mock.patch.object(backup_scheduler, "run_hook", return_value=True), \
+                        mock.patch.object(backup_scheduler.monitor, "ping"), \
+                        mock.patch.object(backup_scheduler, "record_successful_run"):
+                    result = backup_scheduler.run_full_backup(cfg, manual=True)
+                self.assertEqual(result, expected)
+                self.assertEqual(retention.called, prune)
+                if prune:
+                    retention.assert_called_once_with("drive:", cfg, keep_name=archive.name)
+
+    def test_restic_checks_before_pruning_and_preserves_failed_snapshots(self):
+        import io
+        import config_manager
+        import restic_engine
+
+        for exit_code, check_code, expected in [(0, 0, "ok"), (0, 1, "error"), (3, 0, "warn")]:
+            with self.subTest(exit=exit_code, check=check_code):
+                cfg = copy.deepcopy(config_manager.DEFAULT_CONFIG)
+                cfg["restic"]["repository"] = "fixture-repository"
+                cfg["backup"]["verify"] = True
+                cfg["restic"]["check_after_backup"] = True
+                commands = []
+                process = mock.Mock(returncode=exit_code)
+                process.stdout = io.StringIO(json.dumps({"message_type": "summary", "snapshot_id": "fixture"}) + "\n")
+                process.stderr = io.StringIO("")
+                def run(_cfg, args, **kwargs):
+                    commands.append(args[0])
+                    return (check_code, "fixture check") if args[0] == "check" else (0, "")
+                with mock.patch.object(restic_engine, "validate", return_value=None), \
+                        mock.patch.object(restic_engine, "ensure_repo", return_value=True), \
+                        mock.patch.object(restic_engine, "_backup_args", return_value=(["backup", "--json"], ["fixture-source"], [])), \
+                        mock.patch.object(restic_engine, "_base", return_value=["fixture-restic"]), \
+                        mock.patch.object(restic_engine, "_env", return_value={}), \
+                        mock.patch.object(restic_engine.subprocess, "Popen", return_value=process), \
+                        mock.patch.object(restic_engine, "_run", side_effect=run):
+                    result = restic_engine.run_backup(cfg, log=mock.Mock())
+                self.assertEqual(result["status"], expected)
+                self.assertEqual(commands, ["check", "forget"] if expected == "ok" else ["check"])
+
     def test_partial_backup_does_not_prune_previous_local_copy(self):
         import backup_engine
         import config_manager

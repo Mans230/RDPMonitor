@@ -1,19 +1,23 @@
 package io.github.mans230.rdpmonitor
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.mans230.rdpmonitor.core.model.*
 import io.github.mans230.rdpmonitor.core.network.PanelApi
+import io.github.mans230.rdpmonitor.core.network.ShortCodePairing
 import io.github.mans230.rdpmonitor.core.security.*
 import io.github.mans230.rdpmonitor.core.storage.DeviceStore
 import io.github.mans230.rdpmonitor.data.DemoData
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import io.github.mans230.rdpmonitor.feature.more.Tool
 
-enum class Destination(val title: String) { Overview("Overview"), Bandwidth("Bandwidth"), Activity("Activity"), More("More") }
+enum class Destination(val title: String) { Overview("Overview"), Bandwidth("Bandwidth"), Activity("Activity"), Files("Files"), More("More") }
 data class ToolReview(val tool: Tool, val payload: JsonObject, val profileId: String, val nonce: String, val createdAt: Long)
 data class AppState(val profiles: List<ServerProfile> = emptyList(), val selected: ServerProfile? = null,
     val demo: Boolean = false, val snapshot: Snapshot? = null, val destination: Destination = Destination.Overview,
@@ -25,7 +29,7 @@ data class AppState(val profiles: List<ServerProfile> = emptyList(), val selecte
     val operationTitle: String = "Operation", val operationServer: String = "", val operationVisible: Boolean = false,
     val diagnostics: Set<String> = emptySet(), val editingTool: Tool? = null, val formValues: Map<String, String> = emptyMap(),
     val diagnosticOp: String = "diagnose", val diagnosticArgument: String = "", val readingsStale: Boolean = false,
-    val pairingExpiresAt: Long = 0, val connectPending: Boolean = false)
+    val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null, val connectPending: Boolean = false)
 
 /** A disconnected transport must retain no observations or selections from its former server. */
 internal fun AppState.disconnected(message: String? = null) = AppState(profiles = profiles, message = message)
@@ -42,18 +46,34 @@ internal fun shiftHistory(points: List<ResourcePoint>, from: Long, to: Long): Li
     }
 }
 
-class RdpViewModel(application: Application): AndroidViewModel(application) {
+internal class InvitationPrompt(
+    val invitation: PhoneInvitation,
+    val working: Boolean = false,
+    val error: String? = null,
+)
+
+class RdpViewModel internal constructor(application: Application, private val api: PanelApi): AndroidViewModel(application) {
+    constructor(application: Application) : this(application, PanelApi())
+
+    private class ShortCodeAttempt(val pairing: ShortCodePairing, val owner: String, val deadline: Long)
+
     private enum class RefreshOutcome { Success, Failed, Stop }
     private val store = DeviceStore(application)
-    private val api = PanelApi()
     private val _state = MutableStateFlow(AppState(profiles = store.profiles()))
     val state = _state.asStateFlow()
+    private val _invitationPrompt = MutableStateFlow<InvitationPrompt?>(null)
+    internal val invitationPrompt = _invitationPrompt.asStateFlow()
+
     private var refreshJob: Job? = null
     private var resourceHistoryJob: Job? = null
     private var historyRequest: Pair<String, Long>? = null
     private var documentJob: Job? = null
     private var documentGeneration = 0
     private val diagnosticJobs = mutableMapOf<String, Job>()
+    private val iconFetches = Semaphore(2)
+    private val appIcons = LinkedHashMap<Pair<String, String>, Pair<Long, String?>>(24, .75f, true)
+    private val iconUnavailable = mutableSetOf<String>()
+    private var shortCodeAttempt: ShortCodeAttempt? = null
     private var foreground = false
     init {
         val pending = store.pending()
@@ -64,6 +84,82 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
         } else { store.pending(null); store.pendingUrl(null) }
     }
 
+    internal fun receivePairingLink(link: String) {
+        if (_state.value.busy || _state.value.actionBusy) return
+        val invite = runCatching { PhoneInvitation.parse(link) }.getOrNull()
+        if (invite == null) {
+            _state.update { it.copy(message = "This is not a valid RDPMonitor pairing link.") }
+            return
+        }
+        _invitationPrompt.value = InvitationPrompt(invite)
+    }
+
+    internal fun dismissInvitation() {
+        if (_invitationPrompt.value?.working != true) _invitationPrompt.value = null
+    }
+
+    internal fun acceptInvitation() {
+        val owner = store.accountOwner() ?: return
+        val prompt = _invitationPrompt.value ?: return
+        if (prompt.working || prompt.error != null || _state.value.busy || _state.value.actionBusy) return
+        val invite = prompt.invitation
+        val profile = store.profiles().firstOrNull { it.origin == invite.origin }
+            ?: ServerProfile(name = invite.origin.removePrefix("https://").substringBefore('.').take(60),
+                origin = invite.origin)
+        val prior = store.session(profile.id)
+        if (prior?.scope == "administration" && prior.expiresAt > System.currentTimeMillis()) {
+            _invitationPrompt.value = InvitationPrompt(invite, error = "This server already has an administration connection. Use it from Server connections.")
+            return
+        }
+
+        clearShortCodePairing()
+        _invitationPrompt.value = InvitationPrompt(invite, working = true)
+        _state.update { it.copy(busy = true) }
+        refreshJob?.cancel()
+        viewModelScope.launch {
+            try {
+                when (val result = api.claimInvitation(profile, invite)) {
+                    is DataResult.Ready -> {
+                        if (store.accountOwner() != owner) {
+                            _invitationPrompt.value = null
+                            api.logout(profile, result.value)
+                            return@launch
+                        }
+                        try {
+                            store.session(result.value)
+                            store.save(profile)
+                        } catch (error: Exception) {
+                            api.logout(profile, result.value)
+                            throw error
+                        }
+                        cancelPairing()
+                        documentJob?.cancel(); documentGeneration++
+                        diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
+                        _state.value = AppState(profiles = store.profiles(), selected = profile,
+                            connectionScreen = true, busy = true)
+                        _invitationPrompt.value = null
+                        refresh(profile)
+                        _state.update { it.copy(connectionScreen = !it.connected, connectPending = !it.connected) }
+                    }
+                    else -> {
+                        val message = when (result) {
+                            is DataResult.Failed -> result.message
+                            else -> "This server does not support invitation pairing. Use the private address and passkey flow."
+                        }
+                        _invitationPrompt.value = InvitationPrompt(invite, error = message)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _invitationPrompt.value = InvitationPrompt(invite, error = "Could not save this connection securely. Create a fresh pairing link and try again.")
+            } finally {
+                _state.update { it.copy(busy = false) }
+                foreground(foreground)
+            }
+        }
+    }
+
     fun preview() {
         if (_state.value.actionBusy) return
         cancelPairing(); refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; cancelResourceHistory()
@@ -71,6 +167,9 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
         _state.value = AppState(profiles = store.profiles(), demo = true, snapshot = DemoData.snapshot())
     }
     fun appIdentityChanged() {
+        clearShortCodePairing()
+        appIcons.clear()
+        iconUnavailable.clear()
         refreshJob?.cancel(); cancelResourceHistory(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles())
@@ -85,10 +184,19 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
         return true
     }
     fun connectScreen() { refreshJob?.cancel(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, connectPending = false, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
-    fun closeConnections() { _state.update { it.copy(connectionScreen = false) }; foreground(foreground) }
+    fun closeConnections() { clearShortCodePairing(); _state.update { it.copy(connectionScreen = false) }; foreground(foreground) }
     fun destination(value: Destination) { _state.update { it.copy(destination = value, editingTool = null, formValues = emptyMap()) } }
     fun chooseScope(scope: String) { if (scope !in setOf("monitoring:read", "administration")) return; cancelPairing(); _state.update { it.copy(requestedScope = scope) } }
-    fun cancelPairing() { store.pending(null); store.pendingUrl(null); _state.update { it.copy(pairingCode = null, pairingUrl = null, pairingExpiresAt = 0, message = null) } }
+    fun cancelPairing() {
+        clearShortCodePairing()
+        store.pending(null); store.pendingUrl(null)
+        _state.update { it.copy(pairingCode = null, pairingUrl = null, pairingExpiresAt = 0, message = null) }
+    }
+
+    private fun clearShortCodePairing() {
+        shortCodeAttempt = null
+        _state.update { it.copy(shortPairingCode = null) }
+    }
     fun expirePairing() {
         if (_state.value.pairingUrl != null && System.currentTimeMillis() >= _state.value.pairingExpiresAt) {
             cancelPairing(); _state.update { it.copy(message = "Approval expired. Connect again.") }
@@ -135,9 +243,16 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
         connect(owned.name, owned.origin)
     }
 
-    fun connect(name: String, input: String, forcePair: Boolean = false) {
+    fun connect(name: String, input: String, forcePair: Boolean = false) =
+        connect(name, input, forcePair, browserOnly = false)
+
+    internal fun connectInBrowser(name: String, input: String) =
+        connect(name, input, forcePair = false, browserOnly = true)
+
+    private fun connect(name: String, input: String, forcePair: Boolean, browserOnly: Boolean) {
         if (_state.value.busy || _state.value.actionBusy) return
-        if (store.accountOwner() == null) { _state.update { it.copy(message = "Sign in to your Google account first.") }; return }
+        val owner = store.accountOwner()
+        if (owner == null) { _state.update { it.copy(message = "Sign in to your Google account first.") }; return }
         val scope = _state.value.requestedScope
         val origin = runCatching { PrivateOrigin.parse(input) }.getOrElse {
             _state.update { state -> state.copy(message = it.message ?: "Check the private server address.") }; return
@@ -148,6 +263,7 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
             ?: ServerProfile(name = name.trim(), origin = origin)
         store.save(profile)
         cancelPairing()
+        refreshJob?.cancel()
         documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         viewModelScope.launch {
@@ -158,18 +274,26 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
                 when (val health = api.health(profile)) {
                     is DataResult.Ready -> {
                         val session = store.session(profile.id)
-                        if (!forcePair && session != null && session.scope == scope && session.origin == profile.origin && session.expiresAt > System.currentTimeMillis()) {
+                        if ((!forcePair && session != null && session.profileId == profile.id && session.scope == scope &&
+                                session.origin == profile.origin && session.expiresAt > System.currentTimeMillis()) ||
+                            (scope == "monitoring:read" && hasActiveAdministration(profile))) {
                             refresh(profile)
                         } else if (!health.value.pairingAvailable) {
                             _state.update { it.copy(message = "Update the server suite to enable app pairing.") }
-                        } else when (val launch = api.beginPairing(profile, scope)) {
-                            is DataResult.Ready -> {
-                                store.pending(launch.value.pending)
-                                store.pendingUrl(launch.value.url)
-                                val code = BrowserPairing.matchCode(BrowserPairing.challenge(launch.value.pending.verifier))
-                                _state.update { it.copy(pairingCode = code, pairingUrl = launch.value.url, message = null, pairingExpiresAt = launch.value.pending.createdAt + 600_000) }
+                        } else if (browserOnly || scope == "administration") {
+                            beginBrowserPairing(profile, scope)
+                        } else {
+                            val started = SystemClock.elapsedRealtime()
+                            when (val launch = api.beginShortCodePairing(profile)) {
+                                is DataResult.Ready -> {
+                                    if (store.accountOwner() != owner || _state.value.selected != profile) return@launch
+                                    shortCodeAttempt = ShortCodeAttempt(launch.value, owner, started + launch.value.expiresIn * 1000L)
+                                    _state.update { it.copy(shortPairingCode = launch.value.confirmationCode) }
+                                }
+                                DataResult.PairingUnavailable -> beginBrowserPairing(profile, scope)
+                                is DataResult.Failed -> _state.update { it.copy(message = launch.message) }
+                                DataResult.SignInRequired -> _state.update { it.copy(message = "Sign-in is required.") }
                             }
-                            else -> _state.update { it.copy(message = "App pairing is unavailable on this server.") }
                         }
                     }
                     is DataResult.Failed -> _state.update { it.copy(message = health.message) }
@@ -178,10 +302,103 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
             } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }; foreground(foreground) }
         }
     }
+
+    private suspend fun beginBrowserPairing(profile: ServerProfile, scope: String) {
+        when (val launch = api.beginPairing(profile, scope)) {
+            is DataResult.Ready -> {
+                store.pending(launch.value.pending)
+                store.pendingUrl(launch.value.url)
+                val code = BrowserPairing.matchCode(BrowserPairing.challenge(launch.value.pending.verifier))
+                _state.update { it.copy(pairingCode = code, pairingUrl = launch.value.url, message = null, pairingExpiresAt = launch.value.pending.createdAt + 600_000) }
+            }
+            else -> _state.update { it.copy(message = "App pairing is unavailable on this server.") }
+        }
+    }
+
+    private fun hasActiveAdministration(profile: ServerProfile) =
+        savedConnectionScope(profile, store.session(profile.id), System.currentTimeMillis()) == "administration"
+
+    private fun isCurrent(attempt: ShortCodeAttempt): Boolean {
+        val pending = attempt.pairing.pending
+        val profile = _state.value.selected
+        return shortCodeAttempt === attempt && store.accountOwner() == attempt.owner &&
+            profile?.id == pending.profileId && profile.origin == pending.origin && !_state.value.demo
+    }
+
+    internal suspend fun pollShortCodePairing() {
+        val attempt = shortCodeAttempt ?: return
+        if (_state.value.shortPairingCode == null) return
+        while (isCurrent(attempt)) {
+            val remaining = attempt.deadline - SystemClock.elapsedRealtime()
+            val result = if (remaining > 0) withTimeoutOrNull(remaining) { api.shortCodeStatus(attempt.pairing) } else null
+            currentCoroutineContext().ensureActive()
+            if (!isCurrent(attempt)) return
+            when (result) {
+                is DataResult.Ready -> result.value?.let {
+                    finishShortCodePairing(attempt, it)
+                    return
+                }
+                else -> {
+                    clearShortCodePairing()
+                    val message = when (result) {
+                        null -> "Pairing code expired. Connect again for a new code."
+                        is DataResult.Failed -> result.message
+                        else -> "The server could not check code pairing. Start again."
+                    }
+                    _state.update { it.copy(message = message) }
+                    return
+                }
+            }
+            delay(minOf(3_000, (attempt.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)))
+        }
+    }
+
+    private fun finishShortCodePairing(attempt: ShortCodeAttempt, callback: PairingCallback) {
+        val profile = _state.value.selected ?: return
+        _state.update { it.copy(shortPairingCode = null, busy = true) }
+        viewModelScope.launch {
+            try {
+                if (!isCurrent(attempt)) return@launch
+                if (hasActiveAdministration(profile)) {
+                    refresh(profile)
+                    return@launch
+                }
+                when (val result = api.exchange(callback)) {
+                    is DataResult.Ready -> {
+                        if (!isCurrent(attempt) || hasActiveAdministration(profile)) {
+                            api.logout(profile, result.value)
+                            if (isCurrent(attempt)) refresh(profile)
+                            return@launch
+                        }
+                        try {
+                            store.session(result.value)
+                        } catch (_: Exception) {
+                            api.logout(profile, result.value)
+                            if (isCurrent(attempt)) _state.update { it.copy(message = "Could not save this connection securely. Connect again.") }
+                            return@launch
+                        }
+                        refresh(profile)
+                    }
+                    else -> if (isCurrent(attempt)) {
+                        val message = (result as? DataResult.Failed)?.message ?: "App sign-in could not be completed."
+                        _state.update { it.copy(message = message) }
+                    }
+                }
+            } finally {
+                if (isCurrent(attempt)) {
+                    clearShortCodePairing()
+                    _state.update { it.copy(busy = false, connectionScreen = !it.connected, connectPending = !it.connected) }
+                    foreground(foreground)
+                }
+            }
+        }
+    }
+
     fun hasPendingPairing() = store.accountOwner() != null && store.pending() != null
     fun callback(uri: String) {
         if (store.accountOwner() == null) { _state.update { it.copy(message = "Sign in to your Google account before approving a server.") }; return }
         val pending = store.pending()
+        if (pending == null && shortCodeAttempt != null) return
         val parsed = runCatching { BrowserPairing.callback(uri, pending, System.currentTimeMillis()) }.getOrElse {
             _state.update { state -> state.copy(message = it.message ?: "Invalid sign-in response.") }; return
         }
@@ -193,6 +410,10 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
         viewModelScope.launch {
             _state.update { it.copy(busy = true, selected = profile, demo = false, snapshot = null, connected = false, pairingCode = null, pairingUrl = null) }
             try {
+                if (parsed.pending.scope == "monitoring:read" && hasActiveAdministration(profile)) {
+                    refresh(profile)
+                    return@launch
+                }
                 when (val result = api.exchange(parsed)) {
                     is DataResult.Ready -> { store.session(result.value); refresh(profile) }
                     is DataResult.Failed -> _state.update { it.copy(message = result.message) }
@@ -263,6 +484,49 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
     private fun cancelResourceHistory() {
         resourceHistoryJob?.cancel(); resourceHistoryJob = null; historyRequest = null
     }
+
+    internal fun filesConnection(): PanelApi.FilesConnection? {
+        val profile = _state.value.selected ?: return null
+        return api.FilesConnection(profile) {
+            val current = _state.value
+            if (current.demo || current.selected?.id != profile.id || !current.connected) null
+            else store.session(profile.id)
+        }
+    }
+
+    suspend fun applicationHistory(name: String): DataResult<List<AppHistoryPoint>> {
+        val profile = _state.value.selected ?: return DataResult.SignInRequired
+        val session = store.session(profile.id) ?: return DataResult.SignInRequired
+        val result = api.appHistory(profile, session, name)
+        return if (_state.value.demo || _state.value.selected?.id != profile.id || store.session(profile.id)?.cookie != session.cookie)
+            DataResult.SignInRequired else result
+    }
+
+    suspend fun applicationIcon(name: String): String? {
+        val profile = _state.value.selected ?: return null
+        val session = store.session(profile.id) ?: return null
+        return iconFetches.withPermit {
+            if (_state.value.selected?.id != profile.id || profile.id in iconUnavailable) return@withPermit null
+            val key = profile.id to name
+            val now = android.os.SystemClock.elapsedRealtime()
+            appIcons[key]?.takeIf { now < it.first }?.let { return@withPermit it.second }
+            when (val result = api.appIcon(profile, session, name)) {
+                is DataResult.Ready -> {
+                    if (_state.value.selected?.id != profile.id || store.session(profile.id)?.cookie != session.cookie)
+                        return@withPermit null
+                    appIcons[key] = now + 300_000 to result.value
+                    if (appIcons.size > 120) appIcons.remove(appIcons.entries.first().key)
+                    result.value
+                }
+                DataResult.PairingUnavailable -> {
+                    if (_state.value.selected?.id == profile.id) iconUnavailable.add(profile.id)
+                    null
+                }
+                else -> null
+            }
+        }
+    }
+
     fun refresh() { if (_state.value.demo) return; _state.value.selected?.let { viewModelScope.launch { refresh(it) } } }
     fun loadDocuments(paths: List<String>) {
         if (_state.value.demo) return
@@ -353,6 +617,7 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
     fun disconnect() {
         val profile = _state.value.selected ?: return
         if (_state.value.busy || _state.value.actionBusy) return
+        clearShortCodePairing()
         refreshJob?.cancel(); cancelResourceHistory(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         viewModelScope.launch {
@@ -373,6 +638,7 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
     }
     fun foreground(active: Boolean) {
         foreground = active; refreshJob?.cancel()
+        if (!active) cancelResourceHistory()
         if (!active || _state.value.demo) return
         val profile = _state.value.selected ?: return
         if (store.session(profile.id) == null) return
@@ -392,7 +658,8 @@ class RdpViewModel(application: Application): AndroidViewModel(application) {
                     }
                 } else {
                     backoff = 5_000L
-                    delay(backoff)
+                    val livePage = _state.value.destination in setOf(Destination.Overview, Destination.Activity, Destination.Bandwidth)
+                    delay(if (livePage) 2_000 else backoff)
                 }
             }
         }

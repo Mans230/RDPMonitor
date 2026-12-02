@@ -139,7 +139,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
 }
 
 @Composable fun CossPanel(modifier: Modifier = Modifier, inset: Dp = 20.dp, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Ground, border = BorderStroke(1.dp, Rule)) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Panel, border = BorderStroke(1.dp, Rule)) {
         Column(Modifier.padding(inset), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
     }
 }

@@ -24,12 +24,51 @@ REPO = "Mans230/RDPMonitor"
 API = "https://api.github.com/repos/" + REPO
 ASSET = "rdpmonitor-update.zip"
 MAX_ZIP = 20 * 1024 * 1024
-REQUIRED = {"rdp_monitor.py", "rdp_suite.py", "suite_update.py", "requirements.lock.txt",
+REQUIRED = {"rdp_monitor.py", "rdp_suite.py", "suite_update.py", "bandwidth.py", "requirements.lock.txt",
             "webconsole/RDPWebConsole.py", "webconsole/webconsole_ui.html",
             "private_panel.py", "webconsole/private_cli.py", "webconsole/passkey_auth.py",
             "webconsole/passkeys.js", "webconsole/proxy_security.py", "requirements-passkey.txt",
-            "webconsole/mobile_pairing.py", "webconsole/mobile_authorize.html"}
+            "webconsole/mobile_pairing.py", "webconsole/mobile_authorize.html",
+            "webconsole/mobile_pair_phone.html", "pair_phone.py",
+            "webconsole/app_history.py", "webconsole/app_icons.py", "webconsole/mobile_files.py"}
 TASKS = ("RDPSuite", "RDPSuiteBoot", "RDPSuiteBackup")
+
+# Every persisted recovery reason must be one of these bounded, non-sensitive
+# stage codes. Response bodies, provider URLs and process output never reach
+# status.json or journal.json.
+FAILURE_STAGES = frozenset({
+    "unspecified", "timeout", "interrupted",
+    "monitor_state_unreadable", "monitor_state_stale", "monitor_not_running",
+    "private_panel_import", "panel_origin_invalid", "panel_unreachable",
+    "panel_unhealthy", "mailbox_timeout",
+    "app_login_failed", "settings_check_failed",
+    "runtime_identity", "schedule_failed",
+})
+
+
+class StageError(RuntimeError):
+    """A failed update step carrying a bounded, non-sensitive stage code."""
+
+    def __init__(self, stage, message):
+        super().__init__(message)
+        self.stage = stage if stage in FAILURE_STAGES else "unspecified"
+
+
+class HealthError(StageError):
+    """A post-start health failure carrying a bounded stage code."""
+
+    def __init__(self, stage, message="New bot/panel health check did not pass."):
+        super().__init__(stage, message)
+
+
+def failure_stage(exc):
+    """A short machine-readable label for a failed update step.
+
+    Never returns free text, so a saved status can always be shown to the
+    operator without leaking a response body, a provider URL or process output.
+    """
+    stage = getattr(exc, "stage", None)
+    return stage if isinstance(stage, str) and stage in FAILURE_STAGES else "unspecified"
 
 
 class BusyError(RuntimeError):
@@ -277,6 +316,11 @@ class Manager:
         self.prepare()
         with update_lock(self.home / "run.lock"):
             self.recover(runtime)
+            if read_json(self.home / "journal.json").get("phase") == "applying":
+                # A rollback that could not be finished must never be overwritten
+                # by a new installation, and must not be retried by every later
+                # scheduled run. recover() surfaces the bounded reason and blocks.
+                return
             request_path = self.home / "request.json"
             with update_lock(self.home / "queue.lock"):
                 request = read_json(request_path)
@@ -320,9 +364,10 @@ class Manager:
                 self.state("no_release", str(exc))
             except Exception as exc:
                 # Never publish response bodies, provider URLs or process output.
-                if read_json(self.home / "status.json").get("phase") != "rolled_back":
+                if read_json(self.home / "status.json").get("phase") not in ("rolled_back", "blocked"):
                     message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "Network or local update operation failed."
-                    self.state("error", message + " Running settings were retained.")
+                    self.state("error", message + " Running settings were retained.",
+                               failure_stage=failure_stage(exc))
                 raise
 
     def target(self, name):
@@ -384,9 +429,23 @@ class Manager:
             atomic(self.root / ".production-version.json", version)
             journal["phase"] = "complete";atomic(self.home / "journal.json", journal)
             self.state("installed", "Bot and panel updated successfully.", installed=manifest["commit"], failed_commit=None)
-        except Exception:
-            self.restore(journal, runtime)
-            self.state("rolled_back", "The new release did not pass health checks. Previous code and settings were restored.", failed_commit=manifest["commit"])
+        except Exception as exc:
+            journal["failure_stage"] = failure_stage(exc)
+            atomic(self.home / "journal.json", journal)
+            try:
+                self.restore(journal, runtime)
+            except Exception as restore_exc:
+                # The rollback itself is unhealthy. Keep the original bounded
+                # reason, and still finalise the status so the same release is
+                # not silently retried on every later scheduled run.
+                journal["recovery_failure_stage"] = failure_stage(restore_exc)
+                atomic(self.home / "journal.json", journal)
+            restored = journal.get("phase") == "restored"
+            message = ("The new release did not pass health checks. Previous code and settings were restored."
+                       if restored else "The update failed and rollback is incomplete. Recovery will retry within its limit.")
+            self.state("rolled_back" if restored else "blocked", message,
+                       failed_commit=manifest["commit"], failure_stage=journal["failure_stage"],
+                       recovery_health=journal.get("restore_health"))
             raise
 
     def restore(self, journal, runtime):
@@ -403,14 +462,50 @@ class Manager:
         for name in ("config.json", "backup/config.json", "webconsole/webconsole_state.json", ".production-version.json"):
             saved = checkpoint / name
             if saved.exists():shutil.copy2(saved, self.root / name)
-        runtime.start(journal["tasks"]);runtime.health()
-        journal["phase"] = "restored";atomic(self.home / "journal.json", journal)
+        # The tree is fully restored, so the journal is finalised *before* the
+        # runtime restarts. A failing post-rollback health check must not leave
+        # the journal "applying": every later scheduled run would then stop and
+        # start the production runtime again without ever finishing the rollback.
+        journal["phase"] = "restored";journal["restored_at"] = time.time()
+        atomic(self.home / "journal.json", journal)
+        try:
+            runtime.start(journal["tasks"]);runtime.health()
+        except Exception as exc:
+            journal["restore_health"] = failure_stage(exc)
+            atomic(self.home / "journal.json", journal)
+            raise
+        journal["restore_health"] = "ok"
+        atomic(self.home / "journal.json", journal)
 
     def recover(self, runtime):
         journal = read_json(self.home / "journal.json")
-        if journal.get("phase") == "applying":
+        if journal.get("phase") != "applying":
+            return
+        stage = journal.get("failure_stage")
+        if not isinstance(stage, str) or stage not in FAILURE_STAGES:
+            stage = "interrupted"
+        attempts = journal.get("recover_attempts")
+        attempts = attempts + 1 if isinstance(attempts, int) and 0 < attempts < 100 else 1
+        if attempts > 3:
+            # Three failed rollbacks mean stop/restore is genuinely broken. Stop
+            # churning the production runtime and surface a bounded reason.
+            self.state("blocked", "An interrupted update could not be rolled back after repeated attempts. "
+                                  "Inspect control/updates/journal.json before retrying.",
+                       failed_commit=journal.get("commit"), failure_stage=stage)
+            return
+        journal["recover_attempts"] = attempts
+        atomic(self.home / "journal.json", journal)
+        try:
             self.restore(journal, runtime)
-            self.state("rolled_back", "Recovered an interrupted update.", failed_commit=journal["commit"])
+        except Exception:
+            if journal.get("phase") == "restored":
+                self.state("rolled_back", "Previous code and settings were restored, but runtime health could not be confirmed.",
+                           failed_commit=journal.get("commit"),
+                           failure_stage=stage,
+                           recovery_health=journal.get("restore_health"))
+            raise
+        self.state("rolled_back", "Recovered an interrupted update. Previous code and settings were restored.",
+                   failed_commit=journal.get("commit"), failure_stage=stage)
 
 
 class WindowsRuntime:
@@ -425,7 +520,7 @@ class WindowsRuntime:
     def ps(self, text):
         result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; " + text],
                                 capture_output=True, text=True, timeout=60, creationflags=0x08000000)
-        if result.returncode:raise RuntimeError("Scheduled task operation failed.")
+        if result.returncode:raise StageError("schedule_failed", "Scheduled task operation failed.")
         return result.stdout
 
     def capture(self):
@@ -444,7 +539,17 @@ class WindowsRuntime:
         reads = {"suite_update_get", "settings_get", "setup_get", "setup_jobs", "setup_browse", "users_list", "traffic_get", "rdp_status"}
         for path in [*control.glob("request-*.json"), *control.glob("*.processing"), control / "request.json"]:
             if not path.exists():continue
-            request = read_json(path)
+            try:
+                request = read_json(path)
+            except (OSError, ValueError):
+                return "An administrative request has unreadable state."
+            if not isinstance(request, dict):
+                return "An administrative request has unreadable state."
+            if not request:
+                continue  # The monitor may have removed it between listing and reading.
+            expires = request.get("expires")
+            if re.fullmatch(r"request-[a-f0-9]{32}\.json", path.name) and type(expires) in (float, int) and expires <= time.time():
+                continue  # An unclaimed expired request can no longer begin executing.
             if request.get("action") not in reads:
                 return "An administrative request is running."
         if (self.root / "backup/control/request.json").exists():return "A backup is queued."
@@ -461,7 +566,7 @@ class WindowsRuntime:
                 process = psutil.Process(int(pid))
                 command = " ".join(process.cmdline()).lower()
                 if str(self.root).lower() not in command or not process.name().lower().startswith("python"):
-                    raise RuntimeError("Unexpected runtime process identity.")
+                    raise StageError("runtime_identity", "Unexpected runtime process identity.")
                 process.terminate();process.wait(10)
             except psutil.NoSuchProcess:pass
 
@@ -488,22 +593,43 @@ class WindowsRuntime:
         import requests
         import psutil
         deadline = time.monotonic() + 120
+        # The stage of the last observed failure is what the operator needs when
+        # the deadline expires; the retry behaviour itself is unchanged.
+        stage = "timeout"
         while time.monotonic() < deadline:
             try:
                 runtime = read_json(self.root / "suite_user.pid.json")
-                monitor_pid = runtime["children"]["monitor"]
-                if time.time() - runtime["updated"] > 15 or not psutil.pid_exists(monitor_pid):raise ValueError()
+                if not isinstance(runtime, dict) or not isinstance(runtime.get("children"), dict):
+                    stage = "monitor_state_unreadable";raise ValueError()
+                monitor_pid = runtime["children"].get("monitor")
+                if time.time() - runtime["updated"] > 15:
+                    stage = "monitor_state_stale";raise ValueError()
+                if not monitor_pid or not psutil.pid_exists(monitor_pid):
+                    stage = "monitor_not_running";raise ValueError()
                 # Test the monitor mailbox as well as the web listener.
                 state = read_json(self.root / "webconsole/webconsole_state.json")
                 if state.get("auth_mode") == "passkey":
-                    from private_panel import validated_url, monitor_health
+                    try:
+                        from private_panel import validated_url, monitor_health
+                    except Exception:
+                        stage = "private_panel_import";raise
                     origin = validated_url(state)
-                    if not origin:raise ValueError("Invalid private panel configuration")
-                    response = requests.get(origin + "health", timeout=10)
-                    response.raise_for_status()
-                    if response.json().get("auth") != "passkey" or response.json().get("ok") is not True:
-                        raise ValueError("Private panel is not ready")
-                    monitor_health(self.root)
+                    if not origin:
+                        stage = "panel_origin_invalid";raise ValueError("Invalid private panel configuration")
+                    try:
+                        response = requests.get(origin + "health", timeout=10)
+                        response.raise_for_status()
+                        payload = response.json()
+                    except requests.RequestException:
+                        stage = "panel_unreachable";raise
+                    except ValueError:
+                        stage = "panel_unhealthy";raise
+                    if payload.get("auth") != "passkey" or payload.get("ok") is not True:
+                        stage = "panel_unhealthy";raise ValueError("Private panel is not ready")
+                    try:
+                        monitor_health(self.root)
+                    except Exception:
+                        stage = "mailbox_timeout";raise
                     return
                 bind = state.get("bind", "127.0.0.1");remote = bind not in ("127.0.0.1", "::1", "localhost")
                 url = ("https" if remote else "http") + "://127.0.0.1:" + str(state.get("port", 8399))
@@ -518,11 +644,12 @@ class WindowsRuntime:
                     try:
                         response = session.get(url + "/api/settings", timeout=15)
                         response.raise_for_status()
-                        if not response.json().get("groups"):raise ValueError()
+                        if not response.json().get("groups"):
+                            stage = "settings_check_failed";raise ValueError()
                     finally:session.post(url + "/api/logout", json={}, headers={"X-CSRF-Token": csrf}, timeout=5)
                 return
             except Exception:time.sleep(2)
-        raise RuntimeError("New bot/panel health check did not pass.")
+        raise HealthError(stage)
 
 
 def main():

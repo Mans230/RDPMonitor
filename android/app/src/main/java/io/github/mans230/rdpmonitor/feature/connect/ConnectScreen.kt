@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,6 +24,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.mans230.rdpmonitor.*
 import io.github.mans230.rdpmonitor.core.security.PrivateOrigin
 import io.github.mans230.rdpmonitor.ui.components.*
@@ -30,7 +34,6 @@ import io.github.mans230.rdpmonitor.ui.theme.*
 import kotlinx.coroutines.delay
 
 internal fun serverFormError(name: String, address: String): String? = when {
-    name.isBlank() -> "Enter a server name."
     name.trim().length > 60 -> "Use 60 characters or fewer for the name."
     runCatching { PrivateOrigin.parse(address) }.isFailure -> "Use your server's private HTTPS .ts.net address."
     else -> null
@@ -45,27 +48,48 @@ internal fun serverFormError(name: String, address: String): String? = when {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val approvalView = remember { BringIntoViewRequester() }
+    val formScroll = rememberScrollState()
+    LaunchedEffect(error, state.message) {
+        if (error != null || state.message != null) formScroll.scrollTo(0)
+    }
     val available = !state.busy && !state.actionBusy
+    val awaitingApproval = state.pairingUrl != null || state.shortPairingCode != null
     val labelSize = if (LocalConfiguration.current.screenWidthDp < 640) 16.sp else 14.sp
     val back = LocalOnboardingBack.current
     val servers = LocalServerWorkspace.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(model, lifecycle, state.shortPairingCode) {
+        if (state.shortPairingCode != null) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            model.pollShortCodePairing()
+        }
+    }
     LaunchedEffect(state.pairingUrl, state.pairingExpiresAt) {
         if (state.pairingUrl != null) { delay((state.pairingExpiresAt - System.currentTimeMillis()).coerceAtLeast(0)); model.expirePairing() }
     }
-    LaunchedEffect(state.pairingUrl) {
-        if (state.pairingUrl != null) { withFrameNanos { }; approvalView.bringIntoView() }
+    LaunchedEffect(awaitingApproval) {
+        if (awaitingApproval) { withFrameNanos { }; approvalView.bringIntoView() }
+    }
+    fun submit(connectAction: (String, String) -> Unit) {
+        error = serverFormError(name, address)
+        if (error == null) {
+            focus.clearFocus()
+            keyboard?.hide()
+            val origin = PrivateOrigin.parse(address)
+            val hostLabel = origin.removePrefix("https://").substringBefore('.').take(60)
+            connectAction(name.trim().ifBlank { hostLabel }, origin)
+        }
     }
     Box(modifier) {
         OnboardingScaffold(onBack = { if (available) { if (state.snapshot != null) model.closeConnections() else back() } }, actions = {
             if (state.profiles.isNotEmpty() && servers != null) MotionIconButton(onClick = servers, enabled = available, modifier = Modifier.size(44.dp)) { Icon(Icons.Outlined.Dns, "Saved servers", Modifier.size(18.dp)) }
         }, footer = {
-            if (state.pairingUrl != null) OnboardingPrimary("Continue in browser", { openBrowser(state.pairingUrl) }, available)
-            else OnboardingPrimary("Connect server", {
-                error = serverFormError(name, address)
-                if (error == null) { focus.clearFocus(); keyboard?.hide(); connect(name.trim(), address.trim()) }
-            }, available)
+            when {
+                state.pairingUrl != null -> OnboardingPrimary("Continue in browser", { openBrowser(state.pairingUrl) }, available)
+                state.shortPairingCode != null -> OnboardingPrimary("Cancel pairing", model::cancelPairing, available)
+                else -> OnboardingPrimary("Connect server", { submit(connect) }, available)
+            }
         }) {
-            OnboardingBody {
+            OnboardingBody(scrollState = formScroll) {
                 Spacer(Modifier.height(31.dp))
                 OnboardingMark(small = true); Spacer(Modifier.height(22.dp))
                 OnboardingHeadline("Add your server.", server = true); Spacer(Modifier.height(32.dp))
@@ -75,9 +99,9 @@ internal fun serverFormError(name: String, address: String): String? = when {
                     Column(Modifier.padding(4.dp)) {
                         CossPanel(inset = panelInset) {
                             Column(verticalArrangement = Arrangement.spacedBy(25.dp)) {
-                                CossField("Server name", name, { name = it; error = null; model.clearMessage() }, placeholder = "Work server", labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = labelSize), enabled = available && state.pairingUrl == null)
+                                CossField("Server name", name, { name = it; error = null; model.clearMessage() }, placeholder = "Optional", labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = labelSize), enabled = available && !awaitingApproval)
                                 CossField("Server address", address, { address = it; error = null; model.clearMessage() }, placeholder = "https://server.tailnet.ts.net", labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = labelSize),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), enabled = available && state.pairingUrl == null)
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), enabled = available && !awaitingApproval)
                             }
                         }
                     }
@@ -85,6 +109,13 @@ internal fun serverFormError(name: String, address: String): String? = when {
                 }
                 (error ?: state.message)?.let { Spacer(Modifier.height(18.dp)); Text(it, style = MaterialTheme.typography.bodyMedium) }
                 if (state.actionBusy) { Spacer(Modifier.height(12.dp)); Text("Finish the current server operation first.", color = Muted) }
+                state.shortPairingCode?.let { code ->
+                    Spacer(Modifier.height(18.dp))
+                    CossFrame("Pair your phone", scopeTitle("monitoring:read")) { CossPanel {
+                        Text(code, Modifier.bringIntoViewRequester(approvalView), style = ReadingStyle.copy(fontSize = 20.sp))
+                        Text("Open Pair Phone on Windows and enter this code.", color = Muted)
+                    } }
+                }
                 state.pairingUrl?.let {
                     Spacer(Modifier.height(18.dp))
                     CossFrame("Approve connection", scopeTitle(state.requestedScope)) { CossPanel {
@@ -94,7 +125,14 @@ internal fun serverFormError(name: String, address: String): String? = when {
                         CossTextButton(onClick = model::cancelPairing) { Text("Cancel pairing") }
                     } }
                 }
-                if (state.message != null && state.selected != null && state.pairingUrl == null) CossTextButton(onClick = { openBrowser(state.selected.origin + "/") }) { Text("Open web panel") }
+                if (state.shortPairingCode != null || (!awaitingApproval && state.message != null && state.selected != null)) {
+                    CossTextButton(onClick = { submit(model::connectInBrowser) }, enabled = available) { Text("Use browser approval") }
+                }
+                if (!awaitingApproval) CossTextButton(onClick = {
+                    val link = clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                    model.receivePairingLink(link)
+                }, enabled = available) { Text("Paste pairing link") }
+                if (state.message != null && state.selected != null && !awaitingApproval) CossTextButton(onClick = { openBrowser(state.selected.origin + "/") }) { Text("Open web panel") }
                 Spacer(Modifier.height(16.dp))
             }
         }

@@ -18,6 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -58,6 +59,25 @@ class GoogleEntryJourneyTest {
             assertNull(model.state.value.review)
         }
     }
+    @Test fun pairingLinkAfterGoogleSignInRequiresExplicitConfirmation() {
+        val result = CompletableDeferred<GoogleProfile>()
+        val model = start(result)
+        val token = "A".repeat(43)
+        ui.runOnIdle {
+            model.receivePairingLink("io.github.mans230.rdpmonitor://pair/confirm?host=work.tailnet.ts.net&invite=$token")
+        }
+        ui.onNodeWithText("Continue with Google").assertIsDisplayed().performClick()
+        ui.runOnIdle { result.complete(GoogleProfile("invite-fixture", "fixture@example.test", "Fixture")) }
+        ui.onNodeWithText("Confirm connection").assertIsDisplayed()
+        ui.onNodeWithText("work.tailnet.ts.net").assertIsDisplayed()
+        ui.onNodeWithText(token).assertDoesNotExist()
+        ui.runOnIdle { assertFalse(model.state.value.busy); assertFalse(model.state.value.connected) }
+        capture("390-confirm-pairing", dialog = true)
+        ui.onNodeWithText("Cancel").performClick()
+        ui.onNodeWithText("Confirm connection").assertDoesNotExist()
+        ui.runOnIdle { assertNull(model.invitationPrompt.value); assertTrue(model.state.value.profiles.isEmpty()) }
+    }
+
     @Test fun cancellationReturnsToWelcomeWithRetryAndDoesNotCacheAnIdentity() {
         val result = CompletableDeferred<GoogleProfile>()
         start(result)
@@ -114,7 +134,7 @@ class GoogleEntryJourneyTest {
         ui.onNodeWithText("Server disconnected").assertIsDisplayed()
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
         ui.onNode(hasText("More") and hasClickAction()).performClick()
-        ui.onNodeWithText("All sections").assertIsDisplayed()
+        ui.onNodeWithText("Server tools").assertIsDisplayed()
         ui.onNodeWithText("Server disconnected").assertDoesNotExist()
         ui.onNodeWithContentDescription("Server connections").performClick()
         ui.onNodeWithText("Work server").assertIsDisplayed()
@@ -178,10 +198,15 @@ class GoogleEntryJourneyTest {
         ui.runOnIdle { assertTrue(DeviceStore(ui.activity).profiles().isEmpty()); assertTrue(model.state.value.profiles.isEmpty()); assertEquals("owner-a", preferences.getString("subject", null)) }
     }
 
-    private fun capture(name: String) {
+    private fun capture(name: String, dialog: Boolean = false) {
         ui.waitForIdle()
         lateinit var bitmap: Bitmap
-        ui.runOnIdle { val view = ui.activity.window.decorView; bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888); view.draw(Canvas(bitmap)) }
+        ui.runOnIdle {
+            val view = if (dialog) checkNotNull(ShadowDialog.getLatestDialog()?.window?.decorView)
+                else ui.activity.window.decorView
+            bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+        }
         File("build/reports/app-journeys/$name.png").apply { parentFile!!.mkdirs() }.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
     private fun onboardingAt(width: Int) {

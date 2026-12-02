@@ -14,22 +14,29 @@ Env: RDPWC_PORT (8399), RDPWC_BIND, RDPWC_TOKEN, RDPWC_RDPDIR (C:\\RDPMonitor)
 """
 import os, sys, json, time, socket, threading, subprocess, re
 import collections, webbrowser, tempfile, base64, secrets, ssl, hmac, ipaddress, shlex, ctypes, hashlib, contextlib
+from sqlite3 import Error as SQLiteError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from http.cookies import SimpleCookie
 from action_policy import CONFIRMED_ACTIONS, audit_action, confirmation_arguments, requires_confirmation
+from app_icons import get_icon
+from app_history import AppHistory, MAX_APPS, MAX_SAMPLE_AGE, app_from_query
 from proxy_security import serve_context, ProxyRejected
 from mobile_pairing import Pairings, PairingError, READ_PATHS, MANAGE_PATHS
+import mobile_files
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(BASE_DIR))
 from audit_store import append_event, read_events, summarize
-from bandwidth import adapter_rates
+from bandwidth import adapter_rates, NetworkHistory
 # Default to the suite root (parent of this webconsole folder) instead of a
 # hard-coded C:\RDPMonitor, so the panel follows wherever the suite is installed.
 RDPDIR = os.environ.get("RDPWC_RDPDIR") or os.path.dirname(BASE_DIR)
 STATE_FILE = os.path.join(BASE_DIR, "webconsole_state.json")
 HIST_FILE = os.path.join(BASE_DIR, "webconsole_history.json")
+APP_HISTORY = AppHistory(os.path.join(BASE_DIR, "webconsole_app_history.sqlite3"))
+NETWORK_HISTORY = NetworkHistory()
+LIVE_RESOURCES = collections.deque(maxlen=301)
 AUDIT_FILE = os.path.join(BASE_DIR, "webconsole_audit.jsonl")
 USAGE_FILE = os.path.join(BASE_DIR, "usage_audit.jsonl")
 PID_FILE = os.path.join(BASE_DIR, "webconsole.pid")
@@ -66,6 +73,7 @@ _otp_lock = threading.Lock()
 _used_otps = {}
 _panel_request_lock = threading.Lock()
 _mobile_pairings = Pairings()
+_mobile_files = mobile_files.MobileFiles(RDPDIR)
 
 
 # ---------------------------------------------------------------- deps
@@ -419,8 +427,10 @@ def sample_once():
         except Exception: pass
 
         nics, nmap, network_error = [], {}, None
+        network_wall_time, network_monotonic_time = time.time(), time.monotonic()
         try:
             counters = psutil.net_io_counters(pernic=True, nowrap=False) or {}
+            network_wall_time, network_monotonic_time = time.time(), time.monotonic()
             addrs = psutil.net_if_addrs() or {}
             stats = psutil.net_if_stats() or {}
             for name, c in counters.items():
@@ -435,25 +445,36 @@ def sample_once():
                              "speed": getattr(st, "speed", None) if st else None, "ips": ips})
         except Exception as exc:
             network_error = "Network counters unavailable: " + type(exc).__name__
+        NETWORK_HISTORY.observe(nmap if network_error is None else None,
+                                sampled_at=network_wall_time, monotonic_at=network_monotonic_time)
 
         apps = collections.defaultdict(lambda: {"cpu": 0.0, "ram": 0, "io_r": 0, "io_w": 0, "procs": 0, "pids": []})
+        incomplete_apps = set()
         procs_rows = []
         for p in psutil.process_iter(["pid", "name", "username", "memory_info", "cpu_times",
                                       "io_counters", "create_time", "status"]):
             try:
                 info = p.info; name = info.get("name") or "?"
+                group = name.lower()
                 cpu_t = info.get("cpu_times"); mi = info.get("memory_info"); ioc = info.get("io_counters")
                 cpu_now = 0.0
+                cpu_measured = False
                 if cpu_t:
                     cur = (cpu_t.user or 0) + (cpu_t.system or 0)
                     prevt = proc_cpu_prev.get(p.pid)
+                    created = info.get("create_time")
                     if prevt and now > prevt[1]:
                         cpu_now = max(0.0, (cur - prevt[0]) / (now - prevt[1]) * 100.0)
-                    proc_cpu_prev[p.pid] = (cur, now)
-                rss = getattr(mi, "rss", 0) or 0
+                        cpu_measured = (created is not None and created == prevt[2]
+                                        and now - prevt[1] <= MAX_SAMPLE_AGE and cur >= prevt[0])
+                    proc_cpu_prev[p.pid] = (cur, now, created)
+                working_set = getattr(mi, "rss", None)
+                if not cpu_measured or working_set is None:
+                    incomplete_apps.add(group)
+                rss = working_set or 0
                 ior = getattr(ioc, "read_bytes", 0) if ioc is not None else 0
                 iow = getattr(ioc, "write_bytes", 0) if ioc is not None else 0
-                a = apps[name.lower()]
+                a = apps[group]
                 a["cpu"] += cpu_now; a["ram"] += rss; a["io_r"] += ior; a["io_w"] += iow; a["procs"] += 1
                 if len(a["pids"]) < 60: a["pids"].append(p.pid)
                 if len(procs_rows) < 400:
@@ -505,15 +526,28 @@ def sample_once():
                 "network_error": network_error,
                 "disk_r_bps": sum(v["r"] for v in disk_rate.values()),
                 "disk_w_bps": sum(v["w"] for v in disk_rate.values()),
-                "nics": nics, "apps": app_list[:60],
+                "nics": nics, "apps": app_list[:MAX_APPS],
                 "procs": sorted(procs_rows, key=lambda x: -x["cpu"])[:40],
                 "proc_count": sum(a["procs"] for a in apps.values()),
                 "sessions": rdp_sessions() if (int(now) % 10) < 2 or not LIVE.get("sessions") else LIVE.get("sessions"),
                 "rdp_ips": get_rdp_ips() if (int(now) % 30) < 2 or not LIVE.get("rdp_ips") else LIVE.get("rdp_ips")}
         with _lock:
+            if LIVE_RESOURCES and now <= LIVE_RESOURCES[-1]["t"]:
+                LIVE_RESOURCES.clear()
+            LIVE_RESOURCES.append({"t": now, "c": snap["cpu"]["pct"], "r": snap["ram"]["pct"]})
+            while LIVE_RESOURCES and LIVE_RESOURCES[0]["t"] < now - 300:
+                LIVE_RESOURCES.popleft()
             LIVE.clear(); LIVE.update(snap)
     except Exception as e:
         LAST_ERR = repr(e)
+        return
+
+    if prev_t is not None and 0 < now - prev_t <= MAX_SAMPLE_AGE:
+        measured_apps = [app for app in snap["apps"] if app["app"] not in incomplete_apps]
+        try:
+            APP_HISTORY.record(measured_apps, snap["cpu"]["cores"], sampled_at=now)
+        except (OSError, SQLiteError):
+            pass
 
 def per_minute_job():
     while True:
@@ -1504,6 +1538,9 @@ class LimitedThreadingHTTPServer(ThreadingHTTPServer):
             self.address_family = socket.AF_INET6
         super().__init__(*args, **kwargs)
 
+    def service_actions(self):
+        _mobile_files.expire()
+
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
             request.close()
@@ -1695,9 +1732,13 @@ class Handler(BaseHTTPRequestHandler):
     def _mobile_get(self, path, query):
         if not self._mobile_enabled():
             return self._json(404, {'error': 'Native app pairing is not enabled.'})
-        if path == '/mobile/authorize':
-            with open(os.path.join(BASE_DIR, 'mobile_authorize.html'), 'rb') as stream:
-                body = stream.read()
+        if path in ('/mobile/authorize', '/mobile/pair-phone'):
+            page = 'mobile_authorize.html' if path == '/mobile/authorize' else 'mobile_pair_phone.html'
+            try:
+                with open(os.path.join(BASE_DIR, page), 'rb') as stream:
+                    body = stream.read()
+            except OSError:
+                return self._json(404, {'error': 'App pairing page is not available.'})
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
@@ -1738,6 +1779,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == '/api/mobile/v1/pairings':
                 return self._json(201, _mobile_pairings.begin(body, addr, origin))
+            if path == '/api/mobile/v1/code/start':
+                self._usage_context.update(action='mobile_code_start')
+                return self._json(201, _mobile_pairings.start_code(body, addr, origin))
+            if path == '/api/mobile/v1/code/status':
+                self._usage_context.update(action='mobile_code_status')
+                return self._json(200, _mobile_pairings.code_status(body, addr, origin))
+            if path == '/api/mobile/v1/invitations/claim':
+                self._usage_context.update(action='mobile_invite_claim')
+                return self._json(201, _mobile_pairings.claim(body, addr, origin))
             if path == '/api/mobile/v1/exchange':
                 actor, credential, scope = _mobile_pairings.exchange(body, addr, origin)
                 if not credential.startswith('passkey:') or not passkey_store().active(credential[8:], actor):
@@ -1755,6 +1805,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(403, {'error': 'Owner browser session required.'})
             if not hmac.compare_digest(self.headers.get('X-CSRF-Token', '').encode(), sess['csrf'].encode()):
                 return self._json(403, {'error': 'CSRF check failed.'})
+            if path == '/api/mobile/v1/code/approve':
+                self._usage_context.update(actor=sess['actor'], action='mobile_code_approve')
+                return self._json(200, _mobile_pairings.approve_code(
+                    body, origin, sess['actor'], sess['credential_hash']))
+            if path == '/api/mobile/v1/invitations':
+                self._usage_context.update(actor=sess['actor'], action='mobile_invite')
+                return self._json(201, _mobile_pairings.invite(addr, sess['actor'], sess['credential_hash']))
             self._usage_context.update(actor=sess['actor'], action='mobile_consent')
             if path == '/api/mobile/v1/consent':
                 if type(body.get('approve')) is not bool:
@@ -1796,13 +1853,161 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("JSON object required")
         return body
 
+    def _files_body(self, limit):
+        lengths = self.headers.get_all("Content-Length", [])
+        if (self.headers.get_all("Transfer-Encoding") or len(lengths) != 1
+                or not re.fullmatch(r"[0-9]{1,10}", lengths[0])):
+            raise mobile_files.FilesError(400, "A fixed Content-Length is required.")
+        size = int(lengths[0])
+        if size > limit:
+            raise mobile_files.FilesError(413, "Request body is too large.")
+        deadline = time.monotonic() + 15
+        body = bytearray()
+        try:
+            while len(body) < size:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(size - len(body))
+                if not chunk:
+                    raise mobile_files.FilesError(400, "Incomplete request body.")
+                body.extend(chunk)
+        except TimeoutError:
+            raise mobile_files.FilesError(408, "Request body timed out.") from None
+        finally:
+            self.connection.settimeout(15)
+        return body
+
+    def _files_send_download(self, download):
+        with download as (stream, size, etag):
+            matches = self.headers.get_all("If-Match", [])
+            precondition = ",".join(matches)
+            if matches and precondition.strip() != "*" and etag not in (
+                    tag.strip() for tag in precondition.split(",")):
+                return self._json(412, {"error": "The file has changed."})
+            ranges = self.headers.get_all("Range", [])
+            offset, status = 0, 200
+            if ranges:
+                match = re.fullmatch(r"bytes=([0-9]{1,20})-", ranges[0]) if len(ranges) == 1 else None
+                if match is None or int(match[1]) >= size:
+                    return self._json(416, {"error": "Range not satisfiable."},
+                                      {"Content-Range": f"bytes */{size}"})
+                offset, status = int(match[1]), 206
+            stream.seek(offset)
+            remaining = size - offset
+            self.send_response(status)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", etag)
+            self.send_header("Content-Length", str(remaining))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {offset}-{size - 1}/{size}")
+            self._security_headers()
+            try:
+                self.end_headers()
+                while remaining:
+                    data = stream.read(min(remaining, mobile_files.CHUNK_BYTES))
+                    if not data:
+                        self.close_connection = True
+                        break
+                    self.wfile.write(data)
+                    remaining -= len(data)
+            except OSError:
+                self.close_connection = True
+
+    def _files_request(self, url):
+        self._usage_context = None
+        mutation = self.command in ("POST", "PUT")
+        was_closing = self.close_connection
+        if mutation or self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Length"):
+            self.close_connection = True
+        try:
+            proxy = self._proxy_context()
+            if (STATE.get("mobile_files_enabled") is not True or not passkey_mode()
+                    or STATE.get("mobile_test_runner") is True or STATE.get("passkey_local_test") is True
+                    or proxy is None or proxy.origin != STATE.get("passkey_origin")):
+                raise mobile_files.FilesError(404, mobile_files.UNAVAILABLE)
+            if not self._host_ok() or not client_allowed(self.client_address[0]):
+                raise mobile_files.FilesError(403, mobile_files.UNAVAILABLE)
+            if mutation and self.headers.get_all("Origin", []) != [proxy.origin]:
+                raise mobile_files.FilesError(403, "Request origin rejected.")
+            sid, session = self._session()
+            if not session:
+                raise mobile_files.FilesError(401, "Approved passkey session required.")
+            can_upload = mobile_files.access(session, STATE.get("mobile_files_monitoring_read") is True)
+            route = url.path.removeprefix(mobile_files.PREFIX)
+            upload_id = route.removeprefix("uploads/") if route.startswith("uploads/") else None
+            if (mutation or upload_id is not None) and not can_upload:
+                raise mobile_files.FilesError(403, "Owner administration required for uploads.")
+            if mutation:
+                csrf = self.headers.get_all("X-CSRF-Token", [])
+                if len(csrf) != 1 or not hmac.compare_digest(csrf[0].encode(), session["csrf"].encode()):
+                    raise mobile_files.FilesError(403, "CSRF check failed.")
+            if self.command == "GET":
+                if route == "roots":
+                    return self._json(200, _mobile_files.roots(can_upload))
+                if route in ("list", "download"):
+                    try:
+                        query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True,
+                                         errors="strict", max_num_fields=3)
+                        if any(len(values) != 1 for values in query.values()):
+                            raise ValueError()
+                    except ValueError:
+                        raise mobile_files.FilesError(400, "Invalid file query.") from None
+                    root = query.get("root", [None])[0]
+                    path = query.get("path", [""])[0]
+                    if route == "list":
+                        return self._json(200, _mobile_files.listing(root, path, query.get("cursor", [None])[0]))
+                    return self._files_send_download(_mobile_files.download(root, path))
+                if upload_id is not None:
+                    return self._json(200, _mobile_files.status(sid, upload_id))
+            if (self.command == "POST" and route == "uploads") or (
+                    self.command == "PUT" and upload_id is not None):
+                offset = self.headers.get_all("X-RDP-Offset", [])
+                if self.command == "PUT" and (len(offset) != 1 or not re.fullmatch(r"[0-9]{1,18}", offset[0])):
+                    raise mobile_files.FilesError(400, "A decimal upload offset is required.")
+                body = self._files_body(MAX_BODY if self.command == "POST" else mobile_files.CHUNK_BYTES)
+                self.close_connection = was_closing
+                if self._session()[0] != sid:
+                    raise mobile_files.FilesError(401, "Approved passkey session required.")
+                if self.command == "POST":
+                    try:
+                        body = json.loads(body.decode("utf-8"))
+                        if not isinstance(body, dict):
+                            raise ValueError()
+                    except (ValueError, RecursionError):
+                        raise mobile_files.FilesError(400, "Invalid upload JSON.") from None
+                    return self._json(201, _mobile_files.start(sid, body))
+                return self._json(200, _mobile_files.append(sid, upload_id, int(offset[0]), body))
+            raise mobile_files.FilesError(404, mobile_files.UNAVAILABLE)
+        except mobile_files.FilesError as exc:
+            return self._json(exc.status, {"error": str(exc)})
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+        except OSError:
+            return self._json(503, {"error": mobile_files.UNAVAILABLE})
+
+    def do_PUT(self):
+        url = urlparse(self.path)
+        if url.path.startswith(mobile_files.PREFIX):
+            return self._files_request(url)
+        self.close_connection = True
+        self._usage_context = None
+        return self._json(404, {"error": "not found"})
+
     def do_GET(self):
         self._usage_context = None
         u = urlparse(self.path)
+        if u.path.startswith(mobile_files.PREFIX):
+            return self._files_request(u)
         if not self._host_ok(): return self._json(421, {"error": "invalid Host header"})
         if not client_allowed(self.client_address[0]):
             return self._json(403, {"error": "client IP not allowed"})
-        if u.path == '/mobile/authorize' or u.path.startswith('/api/mobile/v1/'):
+        if (u.path in ('/mobile/authorize', '/mobile/pair-phone')
+                or u.path.startswith('/api/mobile/v1/')):
             return self._mobile_get(u.path, u.query)
         if u.path in ("/", "/index.html"):
             qs = parse_qs(u.query)
@@ -1867,7 +2072,7 @@ class Handler(BaseHTTPRequestHandler):
             enabled = self._mobile_enabled()
             payload = {"ok": True, "ts": time.time(),
                        "auth": "passkey" if passkey_mode() else "token",
-                       "mobile_pairing": enabled}
+                       "mobile_pairing": enabled, "mobile_code_pairing": enabled}
             if not enabled:
                 payload["mobile_pairing_hint"] = MOBILE_PAIRING_HINT
             return self._json(200, payload)
@@ -1886,13 +2091,38 @@ class Handler(BaseHTTPRequestHandler):
         if active_session.get('mobile') and u.path not in mobile_paths:
             return self._json(403, {'error': 'This app session has monitoring access only.'})
         if u.path == "/api/stats":
-            with _lock: s = dict(LIVE)
+            with _lock:
+                s = dict(LIVE)
+                s["live_history"] = list(LIVE_RESOURCES)
+            s["network"] = NETWORK_HISTORY.snapshot()
             now = time.time()
             ts = s.get("ts")
             s["sample_age"] = max(0.0, now - ts) if ts else None
             s["stale"] = s["sample_age"] is None or s["sample_age"] > SAMPLE_STALE_AFTER
             s["err"] = LAST_ERR
             return self._json(200, s)
+        if u.path == "/api/apps/icon":
+            try:
+                app = app_from_query(u.query)
+            except ValueError:
+                return self._json(400, {"error": "Invalid app name."})
+            with _lock:
+                pids = next((row.get("pids", ()) for row in LIVE.get("apps", ()) if row.get("app") == app), ())
+            try:
+                icon = get_icon(app, pids)
+            except Exception:
+                icon = None
+            return self._json(200, {"icon": icon})
+        if u.path == "/api/apps/history":
+            try:
+                app = app_from_query(u.query)
+            except ValueError:
+                return self._json(400, {"error": "Invalid app name."})
+            try:
+                points = APP_HISTORY.points(app)
+            except (OSError, SQLiteError):
+                return self._json(503, {"error": "App history unavailable."})
+            return self._json(200, {"points": points})
         if u.path == "/api/bandwidth/usage":
             ok, out = panel_request("traffic_get", timeout=10)
             return self._json(200 if ok else 503, out if isinstance(out, dict) else {"error": out})
@@ -2078,6 +2308,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path.startswith(mobile_files.PREFIX):
+            return self._files_request(u)
         self._usage_context = {"action": "login" if u.path == "/api/login" else "request",
                                "actor": "unauthenticated", "request_id": secrets.token_hex(16),
                                "started": time.monotonic()}
@@ -2458,6 +2690,7 @@ def main():
         pass
     finally:
         srv.server_close()
+        _mobile_files.close()
         try: os.remove(PID_FILE)
         except OSError: pass
     return 0

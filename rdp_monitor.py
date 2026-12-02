@@ -29,6 +29,7 @@ import hashlib
 import hmac
 import html
 import json
+import math
 import os
 import queue
 import secrets
@@ -174,6 +175,7 @@ DEFAULT_CONFIG = {
     "failed_login_block": True,      # Ban IP Automatically in the firewall
     "failed_login_block_threshold": 10,  # Number of attempts before ban
     "failed_login_window": 15,       # Attempt counting window in minutes
+    "failed_login_ban_minutes": 60,  # New automatic bans expire; 0 keeps them permanent
     "failed_logon_types": "10",      # 10 = RDP Only (Safe). "3,10" Adds attempts NLA
                                      # Before authentication but including SMB Also (Risk of banning innocent people)
     "critical_alerts": True,         # Immediate alert of any critical event (Level 1) In the System and Applications logs
@@ -1846,6 +1848,7 @@ def _normalize_config():
     _clamp_config_int("lockdown_minutes", 1, 1440)
     _clamp_config_int("temp_threshold", 40, 120)
     _clamp_config_int("failed_login_window", 1, 1440)
+    _clamp_config_int("failed_login_ban_minutes", 0, 10080)
     _clamp_config_int("weekly_report_day", 0, 6)
     _clamp_config_int("auto_clean_day", 0, 6)
     _clamp_config_int("auto_clean_hour", 0, 23)
@@ -3001,14 +3004,31 @@ MONITOR_RESULT = os.path.join(MONITOR_CONTROL_DIR, "result.json")
 
 
 def api_rdp_status():
-    load_blocked()
+    with _blocked_file_guard():
+        tracking_available = load_blocked() is not False
+        blocked_count = len(_blocked)
+        try:
+            automatic = [{"ip": ip, "expires_at": record["expires_at"]}
+                         for ip, record in _auto_bans().items()
+                         if ip in _blocked and isinstance(record, dict) and record.get("blocked_at") == _blocked.get(ip)
+                         and isinstance(record.get("expires_at"), (int, float))
+                         and not isinstance(record.get("expires_at"), bool)
+                         and math.isfinite(record["expires_at"])]
+        except (OSError, ValueError):
+            automatic = None
     return {
         "port": int(config.get("rdp_port", 3389)),
         "allow_active": bool(config.get("rdp_allow_active")),
         "lockdown": lockdown_active(),
         "panic": bool(config.get("panic_active")),
         "allowed_ips": [str(i) for i in (config.get("rdp_allowed_ips") or [])],
-        "blocked_count": len(_blocked),
+        "blocked_count": blocked_count,
+        "block_tracking_available": tracking_available,
+        "failed_login_policy": {"enabled": bool(config.get("failed_login_block")),
+                                "attempts": config.get("failed_login_block_threshold", 10),
+                                "window_minutes": config.get("failed_login_window", 15),
+                                "ban_minutes": config.get("failed_login_ban_minutes", 60),
+                                "automatic_bans": automatic},
     }
 
 
@@ -3608,9 +3628,21 @@ def _dispatch_panel(action, args):
     return False, "unknown action"
 
 
+def _discard_interrupted_panel_claims():
+    # The monitor owns this mailbox. At startup, claims left by its previous
+    # process cannot safely be replayed because their effects may have landed.
+    for name in os.listdir(MONITOR_CONTROL_DIR):
+        if re.fullmatch(r"request(?:-[a-f0-9]{32})?\.json\.processing", name):
+            try:
+                os.remove(os.path.join(MONITOR_CONTROL_DIR, name))
+            except OSError:
+                pass
+
+
 def monitor_control_loop():
     """Execute panel requests (RDP security) in the monitor process."""
     os.makedirs(MONITOR_CONTROL_DIR, exist_ok=True)
+    _discard_interrupted_panel_claims()
     from concurrent.futures import ThreadPoolExecutor
     reads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="panel-read")
     writes = ThreadPoolExecutor(max_workers=1, thread_name_prefix="panel-write")
@@ -3630,8 +3662,17 @@ def monitor_control_loop():
                     os.replace(path, claimed)
                 except OSError:
                     continue
-                with open(claimed, encoding="utf-8") as stream:
-                    req = json.load(stream)
+                try:
+                    with open(claimed, encoding="utf-8") as stream:
+                        req = json.load(stream)
+                    if not isinstance(req, dict) or not isinstance(req.get("args") or {}, dict):
+                        raise ValueError("Invalid panel request")
+                except (OSError, ValueError):
+                    try:
+                        os.remove(claimed)
+                    except OSError:
+                        pass
+                    continue
                 pool = reads if _panel_read_request(req) else writes
                 pending.add(pool.submit(_process_panel_request, req, claimed))
             if not os.path.isfile(MONITOR_REQUEST):
@@ -6565,6 +6606,7 @@ def handle_incoming_file(msg):
 AUDIT_FILE = os.path.join(BASE_DIR, "audit.json")
 _legacy_audit_lock = threading.RLock()
 BLOCKED_FILE = os.path.join(BASE_DIR, "blocked.json")
+AUTO_BANS_FILE = os.path.join(BASE_DIR, "auto_bans.json")
 
 
 def load_audit():
@@ -6715,9 +6757,17 @@ def load_blocked():
     try:
         if os.path.exists(BLOCKED_FILE):
             with open(BLOCKED_FILE, "r", encoding="utf-8") as f:
-                _blocked = json.load(f)
-    except Exception:
-        _blocked = {}
+                data = json.load(f)
+            if not isinstance(data, dict) or any(
+                    canonical_target(target) != target or not isinstance(stamp, (int, float))
+                    or isinstance(stamp, bool) or not math.isfinite(stamp) or stamp < 0
+                    for target, stamp in data.items()):
+                raise ValueError("invalid blocked-state records")
+            _blocked = data
+        return True
+    except (OSError, ValueError, TypeError):
+        print("[failed-logons] Block tracking could not be loaded; known firewall state was preserved")
+        return False
 
 
 def save_blocked():
@@ -6784,12 +6834,39 @@ def _firewall_rule_count(name):
         return None
 
 
-def _add_block_target(target):
+def _auto_bans():
+    try:
+        with open(AUTO_BANS_FILE, "r", encoding="utf-8") as source:
+            data = json.load(source)
+        if not isinstance(data, dict):
+            raise ValueError("invalid automatic ban registry")
+        return data
+    except FileNotFoundError:
+        return {}
+
+
+def _save_auto_bans(data):
+    if not _atomic_write_json(AUTO_BANS_FILE, data, ensure_ascii=False, indent=1):
+        raise OSError("automatic ban registry could not be saved")
+
+
+def _forget_auto_ban(target):
+    data = _auto_bans()
+    if target in data:
+        data.pop(target)
+        _save_auto_bans(data)
+
+
+def _add_block_target(target, automatic=False):
     if protected_target(target, config.get("rdp_allowed_ips", [])):
         return False, "refused: target contains a trusted management, loopback or unsafe address"
     try:
         with _blocked_file_guard():
-            load_blocked()
+            if load_blocked() is False:
+                return False, "block tracking is unavailable; existing firewall rules were preserved"
+            if not automatic:
+                # An explicit manual block takes ownership of an existing ban.
+                _forget_auto_ban(target)
             if target in _blocked:
                 count = _firewall_rule_count("RDPMonitor Block " + target)
                 if count is None:
@@ -6810,14 +6887,24 @@ def _add_block_target(target):
                 rolled_back, _ = _netsh(["advfirewall", "firewall", "delete", "rule", f"name=RDPMonitor Block {target}"])
                 return False, ("tracking write failed; new firewall rule rolled back" if rolled_back else
                                "tracking write and rollback failed; inspect firewall manually")
+            if automatic and config.get("failed_login_ban_minutes", 60):
+                try:
+                    bans = _auto_bans()
+                    bans[target] = {"blocked_at": _blocked[target],
+                                    "expires_at": _blocked[target] + int(config.get("failed_login_ban_minutes", 60)) * 60}
+                    _save_auto_bans(bans)
+                except (OSError, ValueError, TypeError):
+                    return True, "added; expiry could not be saved, so this ban requires manual removal"
             return True, "added"
     except TimeoutError:
         return False, "block list is busy (lock timeout)"
+    except (OSError, ValueError):
+        return False, "automatic ban tracking could not be updated"
 
 
-def block_ip(ip):
+def block_ip(ip, automatic=False):
     ip = canonical_ip(ip)
-    return _add_block_target(ip) if ip else (False, "invalid IP")
+    return _add_block_target(ip, automatic=automatic) if ip else (False, "invalid IP")
 
 
 def unblock_ip(ip):
@@ -6825,7 +6912,8 @@ def unblock_ip(ip):
     if not target:
         return False
     with _blocked_file_guard():
-        load_blocked()
+        if load_blocked() is False:
+            return False
         _netsh(["advfirewall", "firewall", "delete", "rule", f"name=RDPMonitor Block {target}"])
         count = _firewall_rule_count("RDPMonitor Block " + target)
         if count != 0:
@@ -6838,7 +6926,39 @@ def unblock_ip(ip):
             _blocked.clear()
             _blocked.update(previous)
             return False
+        try:
+            _forget_auto_ban(target)
+        except (OSError, ValueError):
+            pass  # A stale record cannot remove a later block with a different timestamp.
         return True
+
+
+def expire_auto_bans(now=None):
+    now = time.time() if now is None else now
+    try:
+        with _blocked_file_guard():
+            if load_blocked() is False:
+                return
+            bans = _auto_bans()
+            changed = False
+            for target, record in list(bans.items()):
+                if not isinstance(record, dict) or canonical_target(target) != target:
+                    continue
+                blocked_at, expiry = record.get("blocked_at"), record.get("expires_at")
+                if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                           and math.isfinite(value) for value in (blocked_at, expiry)) or expiry <= blocked_at:
+                    continue
+                if _blocked.get(target) != blocked_at:
+                    bans.pop(target)
+                    changed = True
+                elif expiry <= now and unblock_ip(target):
+                    bans.pop(target)
+                    _failed_logins.pop(target, None)
+                    changed = True
+            if changed:
+                _save_auto_bans(bans)
+    except (OSError, ValueError, TimeoutError):
+        print("[failed-logons] Automatic ban expiry unavailable; existing firewall blocks were preserved")
 
 
 def check_failed_logons():
@@ -6847,7 +6967,12 @@ def check_failed_logons():
     if not _check_start("failed_logons"):
         return
     try:
-        _check_failed_logons_impl()
+        try:
+            expire_auto_bans()
+        except Exception as exc:
+            print("[failed-logons] Ban expiry failed: " + type(exc).__name__ + "; detection will continue")
+        if config.get("failed_login_alerts") or config.get("failed_login_block") or config.get("trap_users"):
+            _check_failed_logons_impl()
     finally:
         _check_end("failed_logons")
 
@@ -6911,11 +7036,11 @@ def _check_failed_logons_impl():
             continue
         already = ip in _blocked
         if not already and (trap or (config.get("failed_login_block") and total >= threshold)):
-            ok, status = block_ip(ip)
-            lines.append("  IP blocked." if ok else "  Block failed: " + esc(status))
+            ok, status = block_ip(ip, automatic=True)
+            lines.append("  IP blocked: " + esc(status) if ok else "  Block failed: " + esc(status))
             already = ok
         if already and config.get("subnetblock", False) and (trap or config.get("failed_login_block")):
-            ok, status = block_subnet(ip)
+            ok, status = block_subnet(ip, automatic=True)
             if ok and status == "added":
                 lines.append("  Explicit subnet policy: /24 blocked.")
     audit_record("Failed RDP attempts: " + "; ".join(f"{ip} x{len(info['times'])}" for ip, info in new_by_ip.items()))
@@ -8499,11 +8624,11 @@ PANIC_RULE = "RDPMonitor PANIC"
 SCHED_RULE = "RDPMonitor Schedule"
 
 
-def block_subnet(ip):
+def block_subnet(ip, automatic=False):
     ip = canonical_ip(ip)
     if not ip or ":" in ip:
         return False, "requires IPv4"
-    return _add_block_target(canonical_target(ip + "/24"))
+    return _add_block_target(canonical_target(ip + "/24"), automatic=automatic)
 
 
 def _panic_rule_exists():
@@ -9286,6 +9411,7 @@ def monitor_loop():
             # --- Failed login attempts (Every minute) ---
             if (config.get("failed_login_alerts")
                     or config.get("failed_login_block")
+                    or os.path.exists(AUTO_BANS_FILE)
                     or config.get("trap_users")) \
                     and now_ts - _last_failed_check >= 60:
                 _last_failed_check = now_ts
@@ -9665,6 +9791,7 @@ SET_FIELDS = {
     "accountwatch": "account_watch", "name": "instance_name",
     "lock": "auto_lock_minutes", "logins": "failed_login_alerts",
     "block": "failed_login_block", "blocklimit": "failed_login_block_threshold",
+    "blockwindow": "failed_login_window", "blocktime": "failed_login_ban_minutes",
     "tempalert": "temp_threshold", "traffic": "traffic_quota_gb",
     "trafficday": "traffic_reset_day", "autorestart": "auto_restart_enabled",
     "autolimit": "auto_restart_cpu", "autocount": "auto_restart_consecutive",
@@ -9709,6 +9836,8 @@ SETTINGS_SCHEMA = [
         ("logins", "Failed-login alerts", "bool", None, None, ""),
         ("block", "Auto-ban offenders", "bool", None, None, ""),
         ("blocklimit", "Auto-ban after", "int", 1, 100, "tries"),
+        ("blockwindow", "Failure counting window", "int", 1, 1440, "min"),
+        ("blocktime", "Automatic ban duration (0 = permanent)", "int", 0, 10080, "min"),
         ("tempalert", "Temperature alert", "int", 40, 120, "C"),
         ("traffic", "Traffic quota", "int", 0, 1000000, "GiB"),
         ("trafficday", "Billing cycle day", "int", 1, 28, ""),
@@ -9833,6 +9962,10 @@ def apply_setting(key, val):
         config["failed_login_block"] = (low == "on")
     elif key == "blocklimit" and low.isdigit():
         config["failed_login_block_threshold"] = max(1, min(100, int(val)))
+    elif key == "blockwindow" and low.isdigit():
+        config["failed_login_window"] = max(1, min(1440, int(val)))
+    elif key == "blocktime" and low.isdigit():
+        config["failed_login_ban_minutes"] = max(0, min(10080, int(val)))
     elif key == "logontypes" and re.fullmatch(r"10|3|3,10|10,3", low):
         config["failed_logon_types"] = ("10" if "10" in low and "3" not in low
                                         else "3,10" if "3" in low and "10" in low

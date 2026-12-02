@@ -65,7 +65,7 @@ class AppJourneyTest {
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
         dock("Backups")
         ui.onNodeWithTag("app-content").performScrollToIndex(0)
-        dock("Protect"); dock("Overview"); dock("More"); dock("Overview")
+        dock("Protection"); dock("Overview"); dock("More"); dock("Overview")
         ui.onNodeWithTag("page-title-Server overview").assertIsDisplayed()
         val content = ui.onNodeWithTag("app-content").fetchSemanticsNode().boundsInRoot
         val navigation = ui.onNodeWithTag("section-navigation").fetchSemanticsNode().boundsInRoot
@@ -138,6 +138,10 @@ class AppJourneyTest {
                     ui.onNodeWithTag("app-content").performScrollToIndex(0)
                     screenshot("$width-contextual-more-$theme")
                 }
+                if (feature !in setOf(Feature.Processes, Feature.RdpAccess, Feature.Commands, Feature.Settings)) {
+                    workspace("Advanced tools")
+                    ui.onNodeWithText("Advanced tools").performClick()
+                }
                 ui.onNodeWithTag("app-content").performScrollToNode(hasTestTag("feature-${feature.name}"))
                 ui.onNodeWithTag("feature-${feature.name}").performClick()
                 ui.onNodeWithTag("page-title-Server overview").assertDoesNotExist()
@@ -148,7 +152,7 @@ class AppJourneyTest {
                 screenshot(if (theme == "dark") "$width-section-${feature.name}" else "$width-light-section-${feature.name}")
                 ui.runOnIdle { check(model.state.value.snapshot != null); check(!model.state.value.connectionScreen) }
                 ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
-                ui.onNodeWithText("All sections").assertIsDisplayed()
+                ui.onNodeWithText("Server tools").assertIsDisplayed()
             }
         }
         dock("Overview"); ui.onNodeWithTag("app-content").performScrollToIndex(0)
@@ -161,20 +165,20 @@ class AppJourneyTest {
 
     @Test fun navigationStaysVisibleAndEachDestinationStartsWithoutOverview() {
         preview()
-        workspace("Server status")
+        workspace("Server uptime")
         ui.onNodeWithText("Server uptime").assertIsDisplayed()
         ui.onNodeWithText("1d 0h 0m").assertIsDisplayed()
-        ui.onNodeWithText("Latest backup result").assertIsDisplayed()
+        workspace("Latest backup result")
         ui.onNodeWithText("Server functions").assertDoesNotExist()
         dock("Backups")
         ui.onNodeWithTag("page-title-Backups").assertIsDisplayed()
         ui.onNodeWithTag("page-title-Server overview").assertDoesNotExist()
         workspace("Back up selected folders")
-        dock("Protect")
+        dock("Protection")
         ui.onNodeWithTag("page-title-Protection").assertIsDisplayed()
         ui.onNodeWithTag("page-title-Backups").assertDoesNotExist()
         dock("More")
-        ui.onNodeWithText("All sections").assertIsDisplayed()
+        ui.onNodeWithText("Server tools").assertIsDisplayed()
         workspace("Network & bandwidth")
         ui.onNodeWithText("Network & bandwidth").performClick()
         ui.onNodeWithTag("page-title-Bandwidth").assertIsDisplayed()
@@ -185,8 +189,36 @@ class AppJourneyTest {
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
     }
 
+    @Test fun overviewOpensNetworkAndAppsDisplaysTheSelectedGroup() {
+        preview()
+        workspace("Network & bandwidth")
+        ui.onNodeWithText("Network & bandwidth").performClick()
+        workspace("Live network")
+        ui.onNodeWithText("Download").assertIsDisplayed()
+        ui.onNodeWithText("Upload").assertIsDisplayed()
+        dock("Activity")
+        ui.onNodeWithText("Apps").performClick()
+        workspace("Running apps")
+        ui.onNodeWithTag("app-content").performScrollToNode(hasTestTag("running-app-pythonw.exe"))
+        screenshot("390-running-apps")
+        ui.onNodeWithTag("running-app-pythonw.exe").performClick()
+        ui.onNodeWithText("Working set / installed RAM").assertExists()
+        ui.onNodeWithText("Done").performClick()
+    }
+
+    @Test fun serverFilesOpenNativelyFromNetworkInDemo() {
+        preview()
+        workspace("Network & bandwidth")
+        ui.onNodeWithText("Network & bandwidth").performClick()
+        workspace("Server files")
+        ui.onNodeWithText("Server files").performClick()
+        ui.onNodeWithTag("page-title-Server files").assertIsDisplayed()
+        ui.onNodeWithText("Connect to a real server to transfer files.").assertIsDisplayed()
+        ui.onNodeWithText("Upload file").assertDoesNotExist()
+    }
+
     @Test fun demoCannotRunDiagnosticsOrServerActions() {
-        preview(); dock("More"); workspace("Diagnostics"); ui.onNodeWithText("Diagnostics").performClick()
+        preview(); dock("More"); workspace("Advanced tools"); ui.onNodeWithText("Advanced tools").performClick(); workspace("Diagnostics"); ui.onNodeWithText("Diagnostics").performClick()
         workspace("Run diagnostic")
         ui.onNodeWithText("Run diagnostic").assertIsNotEnabled()
         screenshot("390-diagnostics-demo")
@@ -245,8 +277,9 @@ class AppJourneyTest {
             if (index == 1) ui.onNodeWithContentDescription("Toggle theme").performClick()
             screenshot("$width-coss-overview-$theme")
             dock("Backups"); workspace("Backup policy"); screenshot("$width-coss-backups-$theme")
-            dock(if (width == 320) "Tasks" else "Processes")
-            ui.onNodeWithTag("page-title-Processes").assertIsDisplayed()
+            dock("Activity")
+            ui.onNodeWithTag("page-title-Activity").assertIsDisplayed()
+            ui.onNodeWithText("Processes").performClick()
             screenshot("$width-coss-processes-$theme")
             val contentBounds = ui.onNodeWithTag("app-content").fetchSemanticsNode().boundsInRoot
             val navigationBounds = ui.onNodeWithTag("section-navigation").fetchSemanticsNode().boundsInRoot

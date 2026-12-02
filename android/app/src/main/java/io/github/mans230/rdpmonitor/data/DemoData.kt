@@ -23,6 +23,10 @@ object DemoData {
         history = List(31) { i -> ResourcePoint((30 - i) * 60,
             listOf(5.0, 7.0, 4.0, 12.0, 9.0, 6.0, 15.0, 8.5)[i % 8],
             if (i == 12 || i == 13) null else 46.0 + (i % 6)) }, capturedAt = now,
-        cores = 8, remoteSessions = listOf(RemoteSession("demo-user", "rdp-tcp#1", "2", "active"))
+        cores = 8, processCount = 3,
+        apps = listOf(AppGroup("pythonw.exe", 2.3, 87L * 1_048_576, 1, 1200.0, 340.0),
+            AppGroup("svchost.exe", 1.1, 123L * 1_048_576, 1, 0.0, 0.0),
+            AppGroup("explorer.exe", .6, 67L * 1_048_576, 1, 0.0, 120.0)),
+        remoteSessions = listOf(RemoteSession("demo-user", "rdp-tcp#1", "2", "active"))
     )
 }

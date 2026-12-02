@@ -1,8 +1,9 @@
 # RDPMonitor for Android
 
 Native Kotlin / Jetpack Compose companion, developed separately from the Windows
-runtime. Version 0.4.0 corrects navigation, pairing, session recovery, operation
-feedback and form behavior from the UX review. See [UX corrections](docs/UX_FIXES.md)
+runtime. Version 0.12.1 includes compact navigation, code pairing, scoped transfers,
+live metrics and application history. It also recovers expired uploads from the
+staged local copy. See [UX corrections](docs/UX_FIXES.md)
 and [native management](docs/MANAGEMENT.md).
 
 ## Run it
@@ -28,6 +29,28 @@ is checked with normal certificate validation. Saved addresses contain no bot
 tokens. **Open secure web panel** uses the external browser and the existing
 Passkey / Telegram owner approval flow.
 
+## Pair from Windows
+
+1. Keep Tailscale connected on Windows and Android. Enter the private server
+   address in Android and select **Connect server** to get a five-minute code.
+2. On Windows, open **Pair Phone.cmd** or run `python rdp_suite.py pair-phone`
+   from the installed suite. Sign in with an approved owner passkey if prompted.
+3. Enter the phone's code on that Windows page and approve it. Android finishes
+   monitoring sign-in without opening a phone browser and saves the session.
+
+The APK and Windows server must both support code pairing. Run
+`python rdp_suite.py bridge-check` on Windows to check the running server.
+The launcher refuses to open the pairing page when an older server lacks it.
+Installing only the APK does not add the required server endpoints.
+
+The Windows page also supports **Create pairing link**. Open the link on Android,
+or use **Paste pairing link** in the app, as an alternative to entering a code.
+The owner can revoke sessions on the same Windows pairing page.
+
+Links expire after five minutes and grant monitoring only. Administration
+continues to require its own browser consent. The manual server-address flow
+also remains available.
+
 ## Implemented
 
 - Private server profiles, health checks, connection feedback and deletion.
@@ -37,6 +60,42 @@ Passkey / Telegram owner approval flow.
   Commands, Updates and Access workflow outlines.
 - Foreground-only polling and retention of previous readings on refresh failure.
 - Keystore-encrypted native session storage and a tested PKCE callback boundary.
+
+For code pairing, enter the private server address in Android and select
+**Connect server**. Open **Pair Phone** on Windows, sign in with the owner's
+passkey, and enter the code shown on the phone. Android completes monitoring
+sign-in when the owner approves. The code is valid for up to five minutes.
+Use browser approval for administration access.
+
+On Windows, run `python rdp_suite.py bridge-check` to check the private HTTPS
+route and running pairing configuration without opening a browser. The suite's
+`status` command now reports queued notification counts and the oldest pending
+item without exposing notification text or recipients.
+
+## Application monitoring
+
+On a compatible server, **Activity > Apps** shows Windows icons when they are
+available and opens each executable group's live readings and past 24 hours of
+CPU and working-set memory. The Windows panel records up to 60 advertised
+groups each minute even when Android is closed. Missing samples appear as
+gaps. Android loads app history and icons on demand. Live Activity refreshes
+roughly every two seconds in the foreground on a healthy connection.
+
+## Server files and desktop
+
+Open **Server files** from **More** or **Network & bandwidth**. The Windows
+owner must enable and prepare the dedicated transfer folder. See the
+[Windows transfer setup](../webconsole/README.md). Android can show
+read-only access when the owner enables downloads for monitoring sessions.
+Uploading requires administration approval. Use Android's file picker to
+select the source or save location. Keep the screen open to resume after a
+network interruption. The current version keeps transfer progress in the
+current app screen and session.
+
+Under **More > RDP & users**, an administration session can open Windows App
+using the selected private host and its reported RDP port, or copy that
+address to use manually. Windows App still verifies the Windows sign-in and
+the host's Remote Desktop access policy.
 
 ## Current limits
 
@@ -74,13 +133,13 @@ See [the integration plan](docs/INTEGRATION.md) before implementing server suppo
 
 ## Design
 
-Preserves the panel's neutral black and light blue identity. System typography,
-monospaced readings, 48dp controls, scrollable content and fixed-height charts
-address the readability and mobile layout issues raised in the conversation.
+Uses neutral dark and light surfaces, grouped controls and fixed bottom
+navigation. System typography, monospaced readings, scrollable content and
+fixed-height charts support phone and tablet layouts.
 Unknown readings remain absent; a history gap is not rendered as zero traffic.
 
 Validation covers origin isolation, RFC 7636 PKCE, callback expiry/state,
 ambiguous callback rejection, decoding missing versus zero readings, and
 reconciliation of fixture traffic totals. It does not establish production
-WebAuthn interoperability or validate a server pairing endpoint that does not
-exist yet.
+WebAuthn interoperability. Real phone pairing and live private-network access
+require device acceptance against a configured server.

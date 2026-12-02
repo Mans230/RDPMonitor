@@ -32,7 +32,7 @@ import kotlinx.serialization.json.*
     val rdp = document("/api/rdp") as? JsonObject
     val blocked = (rdp?.get("blocked_count") as? JsonPrimitive)?.intOrNull
     val allow = (rdp?.get("allow_active") as? JsonPrimitive)?.booleanOrNull
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(PageStackGap)) {
         PageTitle("Server functions", "Scheduled work first. Quick checks below.")
         if (!state.demo && !state.administration) Notice("Monitoring session · backup and protection details require administration approval. Open a function to review access.")
         paths.forEach { path -> state.documentErrors[path]?.let { Notice(it, true) } }

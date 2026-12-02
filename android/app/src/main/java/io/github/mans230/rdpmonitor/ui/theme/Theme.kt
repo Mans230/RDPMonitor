@@ -36,20 +36,21 @@ val ReadingStyle = TextStyle(fontFamily = InterfaceFont, fontFeatureSettings = "
 @Composable fun RdpTheme(content: @Composable () -> Unit) {
     val preferences = LocalContext.current.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE)
     var dark by remember { mutableStateOf(preferences.getBoolean("dark", true)) }
-    val ground = if (dark) Color(0xFF161616) else Color.White
-    val ink = if (dark) Color(0xFFF5F5F5) else Color(0xFF262626)
-    val muted = if (dark) Color(0xFFA3A3A3) else Color(0xFF666666)
-    val tray = if (dark) Color(0xFF202020) else Color(0xFFF5F5F5)
-    val rule = if (dark) Color(0xFF242424) else Color(0xFFEBEBEB)
+    val ground = if (dark) Color(0xFF202023) else Color(0xFFF2F2F4)
+    val panel = if (dark) Color(0xFF131315) else Color(0xFFFDFDFE)
+    val ink = if (dark) Color(0xFFF7F7F9) else Color(0xFF19191D)
+    val muted = if (dark) Color(0xFFABABB5) else Color(0xFF62626F)
+    val tray = if (dark) Color(0xFF242429) else Color(0xFFEDEDF0)
+    val rule = if (dark) Color(0xFF34343A) else Color(0xFFDDDDE3)
     val raised = if (dark) Color(0xFF303030) else Color(0xFFECECEC)
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
         primary = ink, onPrimary = ground, background = ground, onBackground = ink,
-        surface = ground, onSurface = ink, onSurfaceVariant = muted, surfaceVariant = tray,
+        surface = panel, onSurface = ink, onSurfaceVariant = muted, surfaceVariant = tray,
         secondary = ink, onSecondary = ground, tertiary = ink, onTertiary = ground,
         primaryContainer = raised, onPrimaryContainer = ink, secondaryContainer = raised, onSecondaryContainer = ink,
         tertiaryContainer = raised, onTertiaryContainer = ink, outline = rule, outlineVariant = rule,
         surfaceTint = Color.Transparent, surfaceDim = ground, surfaceBright = raised,
-        surfaceContainerLowest = ground, surfaceContainerLow = tray, surfaceContainer = tray,
+        surfaceContainerLowest = panel, surfaceContainerLow = tray, surfaceContainer = tray,
         surfaceContainerHigh = tray, surfaceContainerHighest = raised,
         inverseSurface = ink, inverseOnSurface = ground, inversePrimary = ground,
         error = ink, onError = ground, errorContainer = tray, onErrorContainer = ink)

@@ -19,7 +19,7 @@ import secrets
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config_manager import load_config, save_config
+from config_manager import config_snapshot, load_config, replace_config, save_config
 from logger_utils import log, read_recent_logs
 import cloud_uploader
 from telegram_bot import TelegramManager
@@ -237,29 +237,28 @@ def _config_watch(cfg, tg=None):
             mtime = os.path.getmtime(config_manager.CONFIG_FILE)
         except OSError:
             continue
-        if mtime == last:
-            continue
-        last = mtime
-        try:
-            new = config_manager.load_config()
-            if not config_manager.LOAD_OK:
-                log("Invalid configuration on disk; keeping the last working settings", "ERROR")
-                continue
-            cloud_uploader.configure(new)
-            cfg.clear()
-            cfg.update(new)
-            log("Configuration reloaded from disk (revision %d)"
-                % config_manager.config_revision(cfg))
-            if tg is not None and _telegram_creds(cfg) != creds:
-                creds = _telegram_creds(cfg)
-                try:
-                    tg.stop()
-                    tg.start()
-                    log("Telegram client reconnected after credential change")
-                except Exception as e:
-                    log(f"Telegram reconnect failed: {e}", "WARN")
-        except Exception as e:
-            log(f"Config reload failed: {e}", "WARN")
+        if mtime != last:
+            last = mtime
+            try:
+                new = config_manager.load_config()
+                if not config_manager.LOAD_OK:
+                    log("Invalid configuration on disk; keeping the last working settings", "ERROR")
+                    continue
+                cloud_uploader.configure(new, active=cfg)
+                log("Configuration reloaded from disk (revision %d)"
+                    % config_manager.config_revision(cfg))
+            except Exception as e:
+                log(f"Config reload failed: {e}", "WARN")
+
+        current_creds = _telegram_creds(cfg)
+        if tg is not None and current_creds != creds and not scheduler_module.is_busy():
+            try:
+                tg.stop()
+                tg.start()
+                creds = current_creds
+                log("Telegram client reconnected after credential change")
+            except Exception as e:
+                log(f"Telegram reconnect failed: {e}", "WARN")
 
 
 def write_pid_file():
@@ -477,9 +476,10 @@ def _control_loop(cfg, tg):
             try:
                 import config_manager as _cm
                 _fresh = _cm.load_config()
-                cloud_uploader.configure(_fresh)
-                cfg.clear()
-                cfg.update(_fresh)
+                if _cm.LOAD_OK:
+                    cloud_uploader.configure(_fresh, active=cfg)
+                else:
+                    log("Invalid configuration on disk; keeping the last working settings", "ERROR")
             except Exception as e:
                 log("Config refresh before job failed: %s" % e, "WARN")
             _write_control_progress({"state": "running", "kind": "manual",
@@ -1290,8 +1290,8 @@ class BackupApp:
     # ---------------- collect & save ----------------
 
     def _collect_into_cfg(self, strict=True):
-        """Read every widget into self.cfg. strict=True raises on bad values."""
-        cfg = self.cfg
+        """Read the widgets into a candidate configuration."""
+        cfg = config_snapshot(self.cfg)
 
         def val(name, fn):
             try:
@@ -1374,6 +1374,7 @@ class BackupApp:
 
         cfg.setdefault("general", {})["autostart"] = bool(self.autostart_var.get())
         cfg["general"]["language"] = "en"
+        return cfg
 
     def _apply_autostart(self):
         """Register/remove autostart through the suite installer (Windows only).
@@ -1407,8 +1408,9 @@ class BackupApp:
     def on_save(self):
         from tkinter import messagebox
         try:
-            self._collect_into_cfg(strict=True)
-            save_config(self.cfg)
+            candidate = self._collect_into_cfg(strict=True)
+            save_config(candidate)
+            replace_config(self.cfg, candidate)
         except Exception as e:
             messagebox.showerror(trd("ui.msg.invalid_title"),
                                  trd("ui.msg.invalid_body", error=e))
@@ -1424,8 +1426,9 @@ class BackupApp:
             return
         from tkinter import messagebox
         try:
-            self._collect_into_cfg(strict=True)
-            save_config(self.cfg)
+            candidate = self._collect_into_cfg(strict=True)
+            save_config(candidate)
+            replace_config(self.cfg, candidate)
         except Exception as e:
             messagebox.showerror(trd("ui.msg.invalid_title"),
                                  trd("ui.msg.invalid_body", error=e))
@@ -1473,9 +1476,9 @@ class BackupApp:
             result = call_with_supported_kwargs(
                 run_with_retries, self.cfg, tg=tg, manual=True,
                 progress_cb=adapter, cancel_event=self.cancel_event)
-            if tmp_tg is not None:
+            if tmp_tg is not None and not self.cancel_event.is_set():
                 self._queue.put(("progress", None, trd("ui.status.delivering")))
-                tmp_tg.wait_pending_uploads(4 * 3600)
+                tmp_tg.wait_pending_uploads(4 * 3600, cancel_event=self.cancel_event)
         except Exception as e:
             log(f"Unexpected error in the backup task: {e}", "ERROR")
             result = e

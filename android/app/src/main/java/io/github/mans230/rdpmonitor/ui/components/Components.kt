@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -44,9 +45,12 @@ fun rate(value: Double?) = value?.let { String.format(Locale.US, "%.1f Mbps", it
             style = ReadingStyle.copy(fontSize = 16.sp), color = if (value == "—") Muted else MaterialTheme.colorScheme.onSurface)
     }
 }
+/** Page-level vertical rhythm shared by every route so pages do not stack their own gaps. */
+val PageStackGap = 12.dp
+
 @Composable fun PageTitle(title: String, detail: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, Modifier.testTag("page-title-$title"), style = MaterialTheme.typography.titleLarge)
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, Modifier.testTag("page-title-$title"), style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 27.sp, letterSpacing = (-.5).sp))
         if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Muted)
     }
 }
@@ -60,25 +64,42 @@ fun rate(value: Double?) = value?.let { String.format(Locale.US, "%.1f Mbps", it
     Icon(CossIcons.Server, "RDPMonitor server", Modifier.size(20.dp), tint = Signal)
 }
 
-@Composable fun ResourceChart(points: List<ResourcePoint>, cpuOnly: Boolean = false, seriesName: String = "CPU") {
+/** Compact age text for a chart axis. A window is never labelled with time that was not sampled. */
+fun axisAgeLabel(seconds: Int): String = when {
+    seconds <= 0 -> "Now"
+    seconds < 60 -> "$seconds s ago"
+    seconds < 3_600 -> if (seconds % 60 == 0) "${seconds / 60} min ago" else String.format(Locale.US, "%.1f min ago", seconds / 60.0)
+    seconds <= 86_400 -> if (seconds % 3_600 == 0) "${seconds / 3_600} hr ago" else String.format(Locale.US, "%.1f hr ago", seconds / 3_600.0)
+    else -> "${seconds / 86_400} d ago"
+}
+
+/** Three axis labels for one chart window: the full window, its midpoint and now. */
+fun chartAxisLabels(seconds: Int): List<String> =
+    listOf(axisAgeLabel(seconds), axisAgeLabel(seconds / 2).removeSuffix(" ago"), "Now")
+
+@Composable fun ResourceChart(points: List<ResourcePoint>, cpuOnly: Boolean = false, seriesName: String = "CPU",
+    day: Boolean = false, maxReading: Double = 100.0,
+    label: (Double) -> String = { "${it.toInt()}%" }, wideScale: Boolean = false, timeRangeSeconds: Int? = null) {
+    val timeRange = timeRangeSeconds ?: if (day) 86_400 else 1_800
+    val visible = remember(points, timeRange) { points.filter { it.secondsAgo in 0..timeRange } }
     val ink = Signal; val muted = Muted; val rule = Rule
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.height(if (cpuOnly) 90.dp else 160.dp).width(32.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            listOf("100%", "50%", "0%").forEach { Text(it, color = Muted, fontSize = 11.sp) }
+        Column(Modifier.height(if (cpuOnly) 90.dp else 160.dp).width(if (wideScale) 60.dp else 32.dp),
+            verticalArrangement = Arrangement.SpaceBetween) {
+            listOf(maxReading, maxReading / 2, 0.0).forEach { Text(label(it), color = Muted, fontSize = 11.sp) }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Canvas(Modifier.fillMaxWidth().height(if (cpuOnly) 90.dp else 160.dp).semantics {
-                contentDescription = if (cpuOnly) "$seriesName history, zero to one hundred percent. Missing samples are gaps." else "CPU and memory history, zero to one hundred percent. Missing samples are gaps."
+                contentDescription = "${if (cpuOnly) seriesName else "CPU and memory"} history, ${label(0.0)} to ${label(maxReading)}. Missing samples are gaps."
             }) {
                 repeat(3) { i -> drawLine(rule, Offset(0f, size.height * i / 2), Offset(size.width, size.height * i / 2), 1.dp.toPx()) }
-                val timeRange = 1800 // Match the labelled 30-minute window, even with only a few samples.
                 fun line(color: Color, get: (ResourcePoint) -> Double?) {
                     val path = Path(); var started = false
-                    points.forEach { point ->
+                    visible.forEach { point ->
                         val value = get(point)
                         if (value == null) started = false else {
                             val x = size.width * (1 - point.secondsAgo.toFloat() / timeRange)
-                            val y = size.height * (1 - value.coerceIn(0.0, 100.0).toFloat() / 100)
+                            val y = size.height * (1 - (value.coerceIn(0.0, maxReading) / maxReading).toFloat())
                             if (!started) path.moveTo(x, y) else path.lineTo(x, y)
                             started = true
                         }
@@ -88,7 +109,7 @@ fun rate(value: Double?) = value?.let { String.format(Locale.US, "%.1f Mbps", it
                 line(ink) { it.cpu }; if (!cpuOnly) line(muted) { it.ram }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                listOf("30 min ago", "15 min", "Now").forEach { Text(it, color = Muted, fontSize = 11.sp) }
+                chartAxisLabels(timeRange).forEach { Text(it, color = Muted, fontSize = 11.sp) }
             }
         }
     }

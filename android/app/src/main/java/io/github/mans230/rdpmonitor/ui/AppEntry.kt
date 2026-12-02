@@ -39,7 +39,11 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
     val preferences = remember { context.getSharedPreferences("app_identity", Context.MODE_PRIVATE) }
     var profile by remember { mutableStateOf(preferences.getString("subject", null)?.takeIf { it.isNotBlank() && it == preferences.getString("connector_owner", null) }?.let { GoogleProfile(it, preferences.getString("email", "").orEmpty(), preferences.getString("name", "").orEmpty()) }) }
     val state by model.state.collectAsStateWithLifecycle()
+    val invitation by model.invitationPrompt.collectAsStateWithLifecycle()
     var page by key("account-entry-route-v2") { rememberSaveable { mutableStateOf(if (model.hasPendingPairing()) EntryPage.Connection else EntryPage.Welcome) } }
+    LaunchedEffect(invitation, profile) {
+        if (invitation != null && profile == null) page = EntryPage.SignIn
+    }
     var workspaceShell by key("account-shell-v1") { rememberSaveable { mutableStateOf(false) } }
     var signingIn by remember { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -57,7 +61,7 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
     fun leaveConnection() { if (!state.busy && !state.actionBusy) { model.cancelPairing(); model.closeConnections(); workspaceShell = true; page = EntryPage.Servers; message = null } }
     BackHandler(enabled = signingIn) { signInGeneration++; signInJob?.cancel(); signingIn = false; message = null }
     BackHandler(enabled = !signingIn && !state.busy && !state.actionBusy && page == EntryPage.Connection && state.snapshot == null) { leaveConnection() }
-    fun backFromWorkspace() { page = if (state.snapshot != null) EntryPage.Connection else if (page == EntryPage.Account) EntryPage.Servers else EntryPage.Welcome; message = null }
+    fun backFromWorkspace() { if (page == EntryPage.SignIn) model.dismissInvitation(); page = if (state.snapshot != null) EntryPage.Connection else if (page == EntryPage.Account) EntryPage.Servers else EntryPage.Welcome; message = null }
     BackHandler(enabled = !signingIn && page in setOf(EntryPage.SignIn, EntryPage.Servers, EntryPage.Account)) { backFromWorkspace() }
     fun authenticate() {
         if (page != EntryPage.SignIn || profile != null || signingIn || state.busy || state.actionBusy) return
@@ -96,7 +100,7 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
                     workspaceShell = profile != null
                     message = null
                 }
-                EntryPage.SignIn -> GoogleSignInPage({ page = EntryPage.Welcome; message = null }, ::authenticate,
+                EntryPage.SignIn -> GoogleSignInPage({ model.dismissInvitation(); page = EntryPage.Welcome; message = null }, ::authenticate,
                     !signingIn && BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank(), message ?: if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) "Sign-in is unavailable in this build." else null)
                 EntryPage.Servers, EntryPage.Account -> {
                     val content: @Composable () -> Unit = {
@@ -117,12 +121,33 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
             }
             if (signingIn) LoadingPage("Signing in", "Choose your Google account.")
             else if (page == EntryPage.Connection && state.busy && state.snapshot == null) LoadingPage("Connecting", state.selected?.name.orEmpty())
+            invitation?.takeIf { profile != null && !signingIn && !account }?.let { prompt ->
+                CossDialog(onDismissRequest = model::dismissInvitation,
+                    title = { Text("Confirm connection") }, text = {
+                        Text(prompt.invitation.origin.removePrefix("https://"))
+                        Text(prompt.error ?: if (prompt.working) "Verifying the invitation with this server."
+                            else "Allow this Android device to read monitoring data from this server.")
+                    }, confirmButton = {
+                        CossButton(onClick = {
+                            if (prompt.error != null) model.dismissInvitation()
+                            else {
+                                page = EntryPage.Connection
+                                model.acceptInvitation()
+                            }
+                        }, enabled = !prompt.working && !state.actionBusy && !state.busy,
+                            modifier = Modifier.fillMaxWidth()) { Text(if (prompt.error == null) "Connect" else "Close") }
+                    }, dismissButton = {
+                        if (prompt.error == null) CossOutlinedButton(onClick = model::dismissInvitation,
+                            enabled = !prompt.working, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+                    })
+            }
             if (account) CossDialog(onDismissRequest = { account = false }, title = { Text("Sign out of RDPMonitor?") }, text = {
                 Text(profile?.email.orEmpty())
                 Text("Ends this app's server sessions. Saved servers stay with this account on this device.")
             }, confirmButton = {
                 CossButton(onClick = {
                     if (model.signOutApp()) {
+                        model.dismissInvitation()
                         preferences.edit().clear().commit(); model.appIdentityChanged(); profile = null; workspaceShell = false; page = EntryPage.Welcome; account = false
                         scope.launch { runCatching { GoogleIdentity.clear(context) } }
                     }

@@ -221,7 +221,8 @@ python rdp_suite.py open
 `rdp_suite.py` is the launcher/management CLI:
 
 ```console
-python rdp_suite.py status          # tasks, ports, component state
+python rdp_suite.py status          # component state and queued notification counts
+python rdp_suite.py bridge-check    # private HTTPS and Android pairing readiness
 python rdp_suite.py open            # open the WebConsole in a browser
 python rdp_suite.py backup-now      # queue a manual backup
 python rdp_suite.py backup-status   # backup worker state
@@ -412,3 +413,12 @@ turnkey production guarantee.
 ## License
 
 [MIT](LICENSE) © 2026 RDPMonitor contributors.
+
+
+## Live mobile metrics and failed-login protection
+
+The authenticated stats endpoint supplies measured CPU, memory and network history from the existing sampler, normally about every two seconds. Short history is held in memory for five minutes and starts fresh after a panel restart. Missed intervals and counter resets stay visible as gaps. Persistent traffic accounting keeps its existing billing window.
+
+Failed Windows RDP sign-ins use the configured attempt threshold and counting window. New automatic IP bans expire after 60 minutes by default. Change the duration with `/set blocktime <minutes>` and the counting window with `/set blockwindow <minutes>`, or use the Protection settings. A duration of zero keeps new automatic bans permanent. The security scan evaluates expiry about once a minute, subject to Windows event-query delays. Existing legacy and manual blocks keep their ownership. An explicit manual block cancels automatic expiry, and trusted management addresses remain exempt from automatic blocking.
+
+Cloud retention waits until the complete configured delivery succeeds. Restic runs its configured integrity check before pruning, and incomplete captures retain previous recovery copies. A verified archive or upload still needs a successful restore drill to demonstrate recoverability.

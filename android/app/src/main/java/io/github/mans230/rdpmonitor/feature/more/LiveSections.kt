@@ -14,15 +14,21 @@ import io.github.mans230.rdpmonitor.ui.components.*
 import io.github.mans230.rdpmonitor.ui.theme.*
 import kotlinx.serialization.json.*
 
-@Composable fun LiveBandwidth(state: AppState, model: RdpViewModel, openBrowser: (String) -> Unit) {
-    val paths = if (state.administration) listOf("/api/bandwidth/usage", "/api/bandwidth/connections") else listOf("/api/bandwidth/usage")
+/** The documents the bandwidth page owns; the single shell refresh reloads exactly these. */
+fun bandwidthDocumentPaths(administration: Boolean) = if (administration) listOf("/api/bandwidth/usage", "/api/bandwidth/connections") else listOf("/api/bandwidth/usage")
+
+/** The documents the activity page owns; recorded events need administration approval. */
+fun activityDocumentPaths(administration: Boolean) = if (administration) listOf("/api/audit", "/api/usage") else emptyList()
+
+@Composable fun LiveBandwidth(state: AppState, model: RdpViewModel, openBrowser: (String) -> Unit, onFiles: (() -> Unit)? = null) {
+    val paths = bandwidthDocumentPaths(state.administration)
     LaunchedEffect(state.selected?.id, state.demo) { model.loadDocuments(paths) }
-    CossOutlinedButton(onClick = { model.loadDocuments(paths) }, enabled = !state.documentLoading) { Text(if (state.documentLoading) "Refreshing…" else "Refresh bandwidth") }
+    if (state.documentLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Signal)
     val result = state.documents["/api/bandwidth/usage"]
     val traffic = result?.let { runCatching { SnapshotDecoder.traffic(it) } }
     state.documentErrors["/api/bandwidth/usage"]?.let { Notice(it, true) }
     traffic?.exceptionOrNull()?.let { Notice(it.message ?: "Invalid accounting data.", true) }
-    BandwidthScreen(traffic?.getOrNull())
+    BandwidthScreen(traffic?.getOrNull(), state.snapshot, onFiles, readingsStale = state.readingsStale)
     (result as? JsonObject)?.let { data ->
         Section("Accounting quality") {
             listOf("collected_at", "timezone", "recorded_start", "measurement", "history_error").forEach { key ->
@@ -35,10 +41,13 @@ import kotlinx.serialization.json.*
 }
 
 @Composable fun LiveActivity(state: AppState, model: RdpViewModel, processesOnly: Boolean = false) {
-    val paths = if (state.administration) listOf("/api/audit", "/api/usage") else listOf("/api/audit")
-    LaunchedEffect(state.selected?.id, state.demo, processesOnly) { if (!processesOnly) model.loadDocuments(paths) }
-    if (!processesOnly) CossOutlinedButton(onClick = { model.loadDocuments(paths) }, enabled = !state.documentLoading) { Text("Refresh activity") }
-    state.documentErrors["/api/audit"]?.let { Notice(it, true) }
+    val paths = activityDocumentPaths(state.administration)
+    val eventsHeader: @Composable () -> Unit = {
+        LaunchedEffect(state.selected?.id, paths) { if (paths.isNotEmpty()) model.loadDocuments(paths) }
+        if (paths.isEmpty()) Text("Recorded events require administration approval.", color = Muted)
+        else if (state.documentLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Signal)
+        state.documentErrors["/api/audit"]?.let { Notice(it, true) }
+    }
     val items = ((state.documents["/api/audit"] as? JsonObject)?.get("items") as? JsonArray).orEmpty()
     val events = items.mapNotNull { it as? JsonObject }.asReversed().map { latest ->
         val name = latest["action"]?.jsonPrimitive?.content ?: "Event"
@@ -55,7 +64,7 @@ import kotlinx.serialization.json.*
     } else null, processesOnly = processesOnly, onStopMany = if (state.administration && state.connected && !state.actionBusy) { processes ->
         val tool = Tool("End selected processes", "Terminate only the reviewed PIDs on ${state.selected?.name}. Unsaved work may be lost. Server protection rules still apply.", "kill")
         model.review(tool, buildJsonObject { put("action", "kill"); put("pids", JsonArray(processes.map { JsonPrimitive(it.pid) })) })
-    } else null) }
+    } else null, eventsHeader = eventsHeader, loadAppHistory = model::applicationHistory, loadAppIcon = model::applicationIcon) }
     if (!processesOnly) state.documents["/api/usage"]?.let { usage ->
         var more by remember { mutableStateOf(false) }
         Section("Activity summary") {

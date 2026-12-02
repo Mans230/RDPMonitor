@@ -24,7 +24,7 @@ if not defined PYCMD (
 )
 
 echo [1/2] Installing dependencies (monitor and backup)...
-%PYCMD% -m pip install --quiet --disable-pip-version-check -r requirements.txt
+%PYCMD% -m pip install --quiet --disable-pip-version-check -r requirements.txt -r requirements-passkey.txt
 if errorlevel 1 (
     echo [ERROR] Dependency installation failed.
     pause
