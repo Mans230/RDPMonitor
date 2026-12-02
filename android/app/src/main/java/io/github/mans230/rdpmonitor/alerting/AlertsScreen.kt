@@ -11,8 +11,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.mans230.rdpmonitor.R
 import io.github.mans230.rdpmonitor.core.model.ServerProfile
 import io.github.mans230.rdpmonitor.ui.components.*
 import java.text.DateFormat
@@ -56,37 +58,42 @@ import java.util.Date
     }
     fun time(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms))
     val mine = profile != null && state.enabled == profile.id
-    PageTitle("Alerts", "Phone notifications")
+    PageTitle(stringResource(R.string.page_alerts), stringResource(R.string.alerts_detail))
+    val serverName = state.server.orEmpty()
     CossPanel {
         Text(when {
-            mine && live -> "Live checks on · ${state.server}"
-            mine -> "Periodic checks on · ${state.server}"
-            state.enabled != null -> "Currently monitoring ${state.server}"
-            else -> "Background alerts off"
+            mine && live -> stringResource(R.string.alerts_live_checks_on, serverName)
+            mine -> stringResource(R.string.alerts_periodic_checks_on, serverName)
+            state.enabled != null -> stringResource(R.string.alerts_currently_monitoring, serverName)
+            else -> stringResource(R.string.alerts_background_off)
         })
-        Text("Monitor one server on this phone. Android may defer periodic checks (15 minutes or longer).")
-        if (!connected) Text("Connect to a paired server to enable or test alerts.")
+        Text(stringResource(R.string.alerts_note))
+        if (!connected) Text(stringResource(R.string.alerts_not_connected))
         if (!mine || !live) CossButton(onClick = { request("enable") }, enabled = connected && profile != null) {
-            Text(if (mine) "Resume live checks" else if (state.enabled != null) "Monitor this server instead" else "Enable background alerts")
+            Text(when {
+                mine -> stringResource(R.string.alerts_resume_live)
+                state.enabled != null -> stringResource(R.string.alerts_monitor_instead)
+                else -> stringResource(R.string.action_enable_background_alerts)
+            })
         }
-        if (state.enabled != null) CossOutlinedButton(onClick = { PhoneAlerts.disable(app); feedback = null }) { Text("Disable background alerts") }
-        CossOutlinedButton(onClick = { request("test") }, enabled = connected && profile != null) { Text("Send test notification") }
+        if (state.enabled != null) CossOutlinedButton(onClick = { PhoneAlerts.disable(app); feedback = null }) { Text(stringResource(R.string.action_disable_background_alerts)) }
+        CossOutlinedButton(onClick = { request("test") }, enabled = connected && profile != null) { Text(stringResource(R.string.action_send_test_notification)) }
         if (!allowed || feedback != null) CossTextButton(onClick = {
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-        }) { Text("Android notification settings") }
+        }) { Text(stringResource(R.string.action_android_notification_settings)) }
         feedback?.let { Text(it) }
     }
     CossPanel {
-        Text("Active: ${state.book.activeSummary ?: "None observed"}")
-        Text("Last incident: ${state.book.lastSummary ?: "None recorded"}")
-        Text("Last check: ${if (state.checked == 0L) "Not checked yet" else time(state.checked)}")
+        Text(stringResource(R.string.alerts_active, state.book.activeSummary ?: stringResource(R.string.alerts_none_observed)))
+        Text(stringResource(R.string.alerts_last_incident, state.book.lastSummary ?: stringResource(R.string.alerts_none_recorded)))
+        Text(stringResource(R.string.alerts_last_check, if (state.checked == 0L) stringResource(R.string.alerts_not_checked_yet) else time(state.checked)))
         state.message?.let { Text(it) }
     }
     CossPanel {
         val muted = state.mutedUntil > System.currentTimeMillis()
-        Text(if (muted) "Muted on this phone until ${time(state.mutedUntil)}" else "Mute this phone only")
-        for (hours in listOf(1, 8, 24)) CossOutlinedButton(onClick = { profile?.let { PhoneAlerts.mute(app, it, hours) } }, enabled = mine) { Text("Mute for ${hours}h") }
-        if (muted) CossTextButton(onClick = { profile?.let { PhoneAlerts.mute(app, it, 0) } }) { Text("Unmute phone") }
-        CossTextButton(onClick = serverSettings) { Text("Server Telegram alert settings") }
+        Text(if (muted) stringResource(R.string.alerts_muted_until, time(state.mutedUntil)) else stringResource(R.string.alerts_mute_this_phone))
+        for (hours in listOf(1, 8, 24)) CossOutlinedButton(onClick = { profile?.let { PhoneAlerts.mute(app, it, hours) } }, enabled = mine) { Text(stringResource(R.string.alerts_mute_for_hours, hours)) }
+        if (muted) CossTextButton(onClick = { profile?.let { PhoneAlerts.mute(app, it, 0) } }) { Text(stringResource(R.string.alerts_unmute_phone)) }
+        CossTextButton(onClick = serverSettings) { Text(stringResource(R.string.action_server_telegram_alert_settings)) }
     }
 }

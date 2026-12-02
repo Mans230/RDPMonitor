@@ -1,4 +1,4 @@
-﻿package io.github.mans230.rdpmonitor.ui
+package io.github.mans230.rdpmonitor.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.LocalIndication
@@ -30,12 +30,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import io.github.mans230.rdpmonitor.*
+import io.github.mans230.rdpmonitor.R
 import io.github.mans230.rdpmonitor.alerting.AlertsScreen
 import io.github.mans230.rdpmonitor.data.DemoData
 import io.github.mans230.rdpmonitor.feature.activity.ActivityScreen
@@ -123,7 +125,8 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ShellTopBar(
-                            name = if (workspaceContent != null) null else state.selected?.name ?: snapshot?.host ?: "No server connected",
+                            name = if (workspaceContent != null) null else state.selected?.name ?: snapshot?.host
+                                ?: stringResource(R.string.no_server_connected),
                             status = status, caption = caption,
                             onServers = { detail = null; connections() }, serverEnabled = !state.busy && !state.actionBusy,
                             onBack = backAction,
@@ -137,13 +140,15 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                     StaleReadingBanner(state, onRetry = model::refresh, onSignIn = model::reconnect)
                 }
                 if (samplesPaused && state.connected && !state.readingsStale) item {
-                    Notice("The server is responding but has not sent a new monitoring sample in 15 seconds.", true)
+                    Notice(stringResource(R.string.notice_stale_samples), true)
                 }
                 state.message?.let { message -> item { Notice(message, true) } }
                 if (state.actionBusy || state.actionResult != null) item {
-                    CossTextButton(onClick = model::showOperation) { Text("${state.operationTitle} · ${if (state.actionBusy) "Running — view progress" else "Result ready"}") }
+                    CossTextButton(onClick = model::showOperation) {
+                    Text("${state.operationTitle} · ${if (state.actionBusy) stringResource(R.string.operation_running) else stringResource(R.string.operation_result_ready)}")
                 }
-                if (state.diagnostics.isNotEmpty()) item { CossTextButton(onClick = { open(Feature.Diagnostics) }) { Text("Diagnostic running · view status") } }
+                }
+                if (state.diagnostics.isNotEmpty()) item { CossTextButton(onClick = { open(Feature.Diagnostics) }) { Text(stringResource(R.string.diagnostic_running)) } }
                 item {
                     Column(pageMotion(route), verticalArrangement = Arrangement.spacedBy(PageStackGap)) {
                         if (workspaceContent != null) workspaceContent()
@@ -151,9 +156,9 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                         else if (selected == null && state.destination == Destination.More) directory()
                         else if (selected == null && state.destination == Destination.Files) ServerFilesScreen(state, model)
                         else if (snapshot == null) {
-                            PageTitle("Server disconnected", "")
-                            Notice("Choose a saved server to reconnect. No readings are displayed.")
-                            CossOutlinedButton(onClick = connections) { Text("Server connections") }
+                            PageTitle(stringResource(R.string.page_server_disconnected), "")
+                            Notice(stringResource(R.string.disconnected_body))
+                            CossOutlinedButton(onClick = connections) { Text(stringResource(R.string.action_server_connections)) }
                         } else when (selected) {
                             Feature.Processes -> if (state.demo) ActivityScreen(snapshot, emptyList(), processesOnly = true) else LiveActivity(state, model, processesOnly = true)
                             Feature.History -> ResourceHistory(snapshot)
@@ -186,15 +191,15 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Notice(staleReadingNotice(state.connected, state.snapshotFromCache, snapshot.capturedAt), true)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CossTextButton(onClick = onRetry) { Text("Retry") }
-            if (!state.connected) CossTextButton(onClick = onSignIn) { Text("Sign in again") }
+            CossTextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
+            if (!state.connected) CossTextButton(onClick = onSignIn) { Text(stringResource(R.string.action_sign_in_again)) }
         }
     }
 }
 
 /** Routes whose screen shows its own state notice instead of a heading; the shell names them once. */
-internal fun shellPageTitle(selected: Feature?, destination: Destination): String? =
-    if (selected == null && destination == Destination.Files) "Server files" else null
+@Composable internal fun shellPageTitle(selected: Feature?, destination: Destination): String? =
+    if (selected == null && destination == Destination.Files) stringResource(R.string.row_server_files) else null
 
 /** The documents a route owns; the single header refresh reloads exactly these. */
 internal fun sectionDocumentPaths(selected: Feature?, destination: Destination, administration: Boolean): List<String> = when {
@@ -213,7 +218,10 @@ internal fun sectionDocumentPaths(selected: Feature?, destination: Destination, 
     BoxWithConstraints {
         GlassSurface(Modifier.shadow(7.dp, RoundedCornerShape(38.dp)).graphicsLayer { scaleX = dockScale; scaleY = dockScale }, radius = 38.dp, blur = 18.dp) {
             BoxWithConstraints(Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(5.dp)) {
-                val labels = listOf("Overview", "Protection", "Backups", "Activity", "More")
+                val labels = listOf(
+                    stringResource(R.string.nav_overview), stringResource(R.string.nav_protection),
+                    stringResource(R.string.nav_backups), stringResource(R.string.nav_activity),
+                    stringResource(R.string.nav_more))
                 val features = listOf(null, Feature.Protection, Feature.Backups, null, null)
                 val activeIndex = when {
                     selected == null && destination == Destination.Overview -> 0

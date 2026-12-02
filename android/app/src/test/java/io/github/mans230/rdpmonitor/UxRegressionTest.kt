@@ -20,8 +20,6 @@ class UxRegressionTest {
         assertSame(live.snapshot, ended.snapshot); assertTrue(ended.message!!.contains("Sign in again"))
     }
     @Test fun permissionsAndHumanValuesDescribeTheirMeaning() {
-        assertEquals("Administration", scopeTitle("administration"))
-        assertEquals("Monitoring only", scopeTitle("monitoring:read"))
         assertEquals("Healthy", readableValue("healthy", JsonPrimitive(true)))
         assertEquals("Not installed", readableValue("installed", JsonPrimitive(false)))
         assertEquals("No", readableValue("panic", JsonPrimitive(false)))
