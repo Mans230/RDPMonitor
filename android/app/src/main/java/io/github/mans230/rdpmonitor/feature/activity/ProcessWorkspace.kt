@@ -32,8 +32,13 @@ internal fun matchingProcesses(rows: List<ProcessRow>, query: String, high: Bool
     val rows = matchingProcesses(snapshot.processes, query, filter == 1)
     val current = snapshot.processes.filter { processIdentity(it) in selected && it.pid > 4 }
     LaunchedEffect(snapshot.processes) { selected = selected.intersect(snapshot.processes.map(::processIdentity).toSet()) }
+    val allLabel = snapshot.processCount?.let { "All $it" } ?: "All ${snapshot.processes.size} rows"
     CossFrame("Process readings", "Current server sample; the list may be bounded by the server.") {
-        CossPanel { MetricRow("Server CPU", percent(snapshot.cpu)); MetricRow("Reported processes", snapshot.processes.size.toString()) }
+        CossPanel {
+            MetricRow("Server CPU", percent(snapshot.cpu))
+            MetricRow("Reported processes", snapshot.processCount?.toString() ?: "—",
+                "${snapshot.processes.size} rows received")
+        }
     }
     CossFrame("Running processes", "Select up to 50 exact PIDs to review an end action.", footer = {
         Text("${rows.size} shown · ${current.size} selected", color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -43,7 +48,7 @@ internal fun matchingProcesses(rows: List<ProcessRow>, query: String, high: Bool
     }) {
         CossPanel {
             CossField("Search process name or PID", query, { query = it; selected = emptySet() })
-            CossSegments(listOf("All ${snapshot.processes.size}", "CPU ≥ 5%"), filter, { filter = it; selected = emptySet() }, Modifier.fillMaxWidth())
+            CossSegments(listOf(allLabel, "CPU ≥ 5%"), filter, { filter = it; selected = emptySet() }, Modifier.fillMaxWidth())
         }
         CossPanel {
             if (rows.isEmpty()) {
@@ -62,8 +67,13 @@ internal fun matchingProcesses(rows: List<ProcessRow>, query: String, high: Bool
                             modifier = Modifier.testTag("select-process-${row.pid}").semantics { contentDescription = "Select ${row.name}, PID ${row.pid}" })
                         Column(Modifier.weight(1f).clickable { inspected = row }.padding(vertical = 8.dp).testTag("process-${row.pid}"), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(row.name, style = MaterialTheme.typography.bodyMedium)
-                            Text("PID ${row.pid}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            val identity = listOfNotNull(row.user, row.status).joinToString(" · ")
+                            Text(if (identity.isEmpty()) "PID ${row.pid}" else "PID ${row.pid} · $identity",
+                                color = Muted, style = MaterialTheme.typography.bodySmall)
                             if (compact) Text("CPU ${percent(row.cpu)} · ${bytes(row.memoryBytes)}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            if (row.readBps != null || row.writeBps != null)
+                                Text("Read ${diskRate(row.readBps)} · Write ${diskRate(row.writeBps)}", color = Muted,
+                                    style = MaterialTheme.typography.bodySmall)
                             if (row.pid <= 4) Text("Core system process", color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                         if (!compact) {
@@ -83,6 +93,8 @@ internal fun matchingProcesses(rows: List<ProcessRow>, query: String, high: Bool
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("Snapshot process details", color = Muted)
                 MetricRow("Process ID", row.pid.toString()); MetricRow("CPU", percent(row.cpu)); MetricRow("Working memory", bytes(row.memoryBytes))
+                MetricRow("User", row.user ?: "Not reported"); MetricRow("Status", row.status ?: "Not reported")
+                MetricRow("Disk read", diskRate(row.readBps)); MetricRow("Disk write", diskRate(row.writeBps))
                 if (!stillReported) Text("This process is no longer in the current sample. Refresh before reviewing a change.")
                 CossOutlinedButton(onClick = { inspected = null; onStop?.invoke(row) }, enabled = row.pid > 4 && stillReported && onStop != null) { Text("Review stop PID ${row.pid}") }
             }

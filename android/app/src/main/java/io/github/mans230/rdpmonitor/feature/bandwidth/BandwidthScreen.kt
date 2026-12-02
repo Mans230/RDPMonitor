@@ -2,6 +2,8 @@ package io.github.mans230.rdpmonitor.feature.bandwidth
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -15,10 +17,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.mans230.rdpmonitor.core.model.NetworkAdapter
 import io.github.mans230.rdpmonitor.core.model.NetworkInterval
 import io.github.mans230.rdpmonitor.core.model.NetworkStatus
 import io.github.mans230.rdpmonitor.core.model.Snapshot
@@ -101,6 +106,27 @@ private val networkWindowLabels = listOf("30 s", "1 min", "5 min")
             }
         }
         Text(status, style = MaterialTheme.typography.bodySmall, color = Muted)
+        snapshot?.networkError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Warning) }
+        val adapters = snapshot?.adapters
+        when {
+            snapshot == null -> Unit
+            adapters == null -> Text("Per-adapter counters were not reported.",
+                style = MaterialTheme.typography.bodySmall, color = Muted)
+            adapters.isEmpty() -> Text("No network adapters were reported.",
+                style = MaterialTheme.typography.bodySmall, color = Muted)
+            else -> {
+                Text("Adapters", style = MaterialTheme.typography.titleSmall)
+                val listHeight = (LocalConfiguration.current.screenHeightDp * .32f).dp.coerceIn(160.dp, 320.dp)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = listHeight).testTag("adapter-list")) {
+                    itemsIndexed(adapters, key = { _, adapter -> adapter.name }) { index, adapter ->
+                        if (index > 0) HorizontalDivider(color = Rule)
+                        AdapterRow(adapter)
+                    }
+                }
+                Text("Adapter byte, error and drop totals are measured since the adapter started.",
+                    style = MaterialTheme.typography.bodySmall, color = Muted)
+            }
+        }
         if (telemetry != null) {
             var selection by rememberSaveable { mutableIntStateOf(0) }
             CossSegments(networkWindowLabels, selection, { selection = it }, Modifier.fillMaxWidth())
@@ -118,6 +144,28 @@ private val networkWindowLabels = listOf("30 s", "1 min", "5 min")
         }
     }
 }
+
+@Composable private fun AdapterRow(adapter: NetworkAdapter) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(adapter.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text(when (adapter.isUp) {
+                true -> "Up"; false -> "Down"; null -> "State unknown"
+            }, color = if (adapter.isUp == false) Warning else Muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Text("Down ${networkRate(adapter.downloadBps)} · Up ${networkRate(adapter.uploadBps)}",
+            style = MaterialTheme.typography.bodySmall)
+        val speed = adapter.speedMbps?.takeIf { it > 0 }?.let { " · $it Mbps link" }.orEmpty()
+        Text("Errors ${adapterCount(adapter.errorTotal)} · Drops ${adapterCount(adapter.dropTotal)}$speed",
+            color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (adapter.addresses.isNotEmpty()) Text(adapter.addresses.joinToString(", "),
+            color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (adapter.countersReset) Text("Adapter counters reset; waiting for a fresh delta.",
+            color = Warning, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun adapterCount(value: Long?) = value?.toString() ?: "—"
 
 @Composable private fun NetworkChart(points: List<NetworkInterval>, start: Long, end: Long, clock: DateTimeFormatter) {
     val ink = Signal

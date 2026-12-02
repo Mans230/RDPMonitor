@@ -41,11 +41,29 @@ internal fun savedConnectionScope(profile: ServerProfile, session: AppSession?, 
 internal fun shiftHistory(points: List<ResourcePoint>, from: Long, to: Long): List<ResourcePoint> {
     val delta = (to / 1000) - (from / 1000)
     if (delta == 0L) return points
-    if (delta < 0 || delta > 86_400) return emptyList()
+    if (delta < 0 || delta > HISTORY_RETENTION_SECONDS) return emptyList()
     return points.mapNotNull { point ->
         val age = point.secondsAgo + delta.toInt()
-        point.copy(secondsAgo = age).takeIf { age <= 86_400 }
+        point.copy(secondsAgo = age).takeIf { age <= HISTORY_RETENTION_SECONDS }
     }
+}
+
+/**
+ * Merges an incremental /api/history page into the recorded series. Existing gap markers are dropped and
+ * recalculated so a server restart or a long closed app still renders as a gap instead of a joined line.
+ */
+internal fun mergeHistory(existing: List<ResourcePoint>, incoming: List<ResourcePoint>): List<ResourcePoint> {
+    val ordered = (existing + incoming).filterNot { it.isGap() }
+        .filter { it.secondsAgo in 0..HISTORY_RETENTION_SECONDS }
+        .associateBy { it.secondsAgo }.values.sortedByDescending { it.secondsAgo }
+    val result = mutableListOf<ResourcePoint>()
+    ordered.forEach { point ->
+        val previous = result.lastOrNull()
+        if (previous != null && previous.secondsAgo - point.secondsAgo > HISTORY_GAP_SECONDS)
+            result.add(ResourcePoint(point.secondsAgo + 1, null, null))
+        result.add(point)
+    }
+    return result
 }
 
 /** Healthy foreground polling only: live pages read the server's two-second sampler, other pages idle at five. */
@@ -88,6 +106,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
     private var manualRefreshJob: Job? = null
     private var resourceHistoryJob: Job? = null
     private var historyProfileId: String? = null
+    private var historyLatestAt: Double? = null
     private var historyFetchedAt = 0L
     private var persistedProfileId: String? = null
     private var persistedAt = 0L
@@ -197,7 +216,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         appIcons.clear()
         iconUnavailable.clear()
         persistedProfileId = null; persistedAt = 0
-        historyProfileId = null; historyFetchedAt = 0
+        historyProfileId = null; historyLatestAt = null; historyFetchedAt = 0
         cancelPolling(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles())
@@ -528,15 +547,26 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val now = SystemClock.elapsedRealtime()
         if (!historyRefreshDue(profile.id, historyProfileId, historyFetchedAt, now,
                 resourceHistoryJob?.isActive == true)) return
+        val since = if (historyProfileId == profile.id) historyLatestAt else null
+        historyLatestAt = since
         historyProfileId = profile.id
         historyFetchedAt = now
         resourceHistoryJob = viewModelScope.launch {
-            val result = api.resourceHistory(profile, session, sample)
+            val result = api.resourceHistory(profile, session, sample, since)
             if (result is DataResult.Ready && store.session(profile.id)?.cookie == session.cookie) {
+                val batch = result.value
                 _state.update { state ->
                     val current = state.snapshot
                     if (state.demo || state.selected?.id != profile.id || current == null) state
-                    else state.copy(snapshot = current.copy(history = shiftHistory(result.value, sample.capturedAt, current.capturedAt)))
+                    else {
+                        val incoming = shiftHistory(batch.points, sample.capturedAt, current.capturedAt)
+                        state.copy(snapshot = current.copy(history = mergeHistory(current.history, incoming)))
+                    }
+                }
+                historyLatestAt = when {
+                    batch.latestAt == null -> null
+                    since != null && batch.latestAt < since -> null // Server counters or clock restarted: refetch fully.
+                    else -> batch.latestAt
                 }
             }
         }
@@ -700,7 +730,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                 store.clearSession(profile.id); store.pending(null); store.pendingUrl(null)
                 snapshots.clear(profile.id)
                 persistedProfileId = null; persistedAt = 0
-                historyProfileId = null; historyFetchedAt = 0
+                historyProfileId = null; historyLatestAt = null; historyFetchedAt = 0
                 _state.update { it.disconnected(message).copy(profiles = store.profiles()) }
             }
         }

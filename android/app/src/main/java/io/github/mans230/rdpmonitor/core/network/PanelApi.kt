@@ -257,9 +257,18 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         }
     }
 
-    suspend fun resourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot): DataResult<List<ResourcePoint>> = safe {
-        val reply = request(profile.origin, "/api/history", session = session)
-        if (reply.status == 200) DataResult.Ready(SnapshotDecoder.withHistory(sample, reply.body).history)
+    /**
+     * Requests the server's full three-day retention once, then only points newer than [since] on later refreshes.
+     * The response is decoded against the same server sample time so a phone clock offset cannot move the series.
+     */
+    suspend fun resourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot,
+        since: Double? = null): DataResult<ResourceHistoryBatch> = safe {
+        val query = buildString {
+            append("?hours=").append(HISTORY_RETENTION_SECONDS / 3_600)
+            if (since != null) append("&since=").append(String.format(java.util.Locale.US, "%.3f", since))
+        }
+        val reply = request(profile.origin, "/api/history$query", session = session)
+        if (reply.status == 200) DataResult.Ready(SnapshotDecoder.history(reply.body, sample.capturedAt))
         else DataResult.Failed("Resource history is unavailable.")
     }
 

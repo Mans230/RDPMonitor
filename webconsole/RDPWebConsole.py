@@ -490,17 +490,26 @@ def sample_once():
                 info = p.info; name = info.get("name") or "?"
                 group = name.lower()
                 cpu_t = info.get("cpu_times"); mi = info.get("memory_info"); ioc = info.get("io_counters")
+                created = info.get("create_time")
+                prevt = proc_cpu_prev.get(p.pid)
+                io_read = getattr(ioc, "read_bytes", None) if ioc is not None else None
+                io_write = getattr(ioc, "write_bytes", None) if ioc is not None else None
+                io_rps = io_wps = None
+                if (prevt and now > prevt[1] and now - prevt[1] <= MAX_SAMPLE_AGE
+                        and io_read is not None and io_write is not None
+                        and prevt[3] is not None and prevt[4] is not None):
+                    # A reset or missing counter stays unknown; an unchanged counter is a measured zero rate.
+                    io_rps = max(0.0, (io_read - prevt[3]) / (now - prevt[1])) if io_read >= prevt[3] else None
+                    io_wps = max(0.0, (io_write - prevt[4]) / (now - prevt[1])) if io_write >= prevt[4] else None
                 cpu_now = 0.0
                 cpu_measured = False
                 if cpu_t:
                     cur = (cpu_t.user or 0) + (cpu_t.system or 0)
-                    prevt = proc_cpu_prev.get(p.pid)
-                    created = info.get("create_time")
                     if prevt and now > prevt[1]:
                         cpu_now = max(0.0, (cur - prevt[0]) / (now - prevt[1]) * 100.0)
                         cpu_measured = (created is not None and created == prevt[2]
                                         and now - prevt[1] <= MAX_SAMPLE_AGE and cur >= prevt[0])
-                    proc_cpu_prev[p.pid] = (cur, now, created)
+                    proc_cpu_prev[p.pid] = (cur, now, created, io_read, io_write)
                 working_set = getattr(mi, "rss", None)
                 if not cpu_measured or working_set is None:
                     incomplete_apps.add(group)
@@ -512,7 +521,9 @@ def sample_once():
                 if len(a["pids"]) < 60: a["pids"].append(p.pid)
                 if len(procs_rows) < 400:
                     procs_rows.append({"pid": p.pid, "name": name, "user": info.get("username") or "",
-                                       "cpu": round(cpu_now, 1), "rss": rss, "status": info.get("status") or ""})
+                                       "cpu": round(cpu_now, 1), "rss": rss, "status": info.get("status") or "",
+                                       "io_rps": round(io_rps, 1) if io_rps is not None else None,
+                                       "io_wps": round(io_wps, 1) if io_wps is not None else None})
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
         if len(proc_cpu_prev) > 1200:
@@ -2169,7 +2180,31 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json(503, {"error": "Could not read network connections. Retry; elevated access may be required."})
         if u.path == "/api/history":
-            return self._json(200, {"points": HIST[-1500:], "rdpmon": rdpm_history()[-1500:]})
+            # HIST keeps three days of one-minute rows. Requests without a window keep the legacy 1500-row reply;
+            # the app asks for ?hours=72 once and then only rows newer than its newest timestamp.
+            query = parse_qs(u.query)
+            try:
+                hours = int((query.get("hours") or ["24"])[0])
+            except (TypeError, ValueError):
+                hours = 24
+            hours = max(1, min(72, hours))
+            points = HIST if "hours" in query else HIST[-1500:]
+            if "hours" in query:
+                cutoff = time.time() - hours * 3600
+                points = [point for point in points if point.get("t", 0) >= cutoff]
+            try:
+                since = float((query.get("since") or [""])[0])
+            except ValueError:
+                since = None
+            if since is not None:
+                points = [point for point in points if point.get("t", 0) > since]
+            if "hours" in query:
+                # Window requests only need the recorded series; the per-minute adapter map and legacy
+                # rdpmon rows are not read by the app and would inflate every refresh.
+                keys = ("t", "c", "r", "steal", "up", "down", "dr", "dw")
+                points = [{key: point.get(key) for key in keys} for point in points]
+            rdpmon = [] if ("hours" in query or since is not None) else rdpm_history()[-1500:]
+            return self._json(200, {"points": points[-4320:], "rdpmon": rdpmon})
         if u.path == "/api/security":
             cfg = {k: v for k, v in rdpm_config().items()
                    if not any(x in k.lower() for x in ("token", "secret", "password",
