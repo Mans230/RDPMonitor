@@ -28,6 +28,21 @@
         </activity>
         <activity-alias android:name=".alerting.AlertOverview" android:targetActivity=".MainActivity"
             android:exported="false" />
+        <activity-alias android:name=".surface.SurfaceOverview" android:targetActivity=".MainActivity"
+            android:exported="false" />
+        <receiver android:name=".surface.ServerWidget" android:exported="true" android:label="RDPMonitor">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/server_widget_info" />
+        </receiver>
+        <service android:name=".surface.ServerTileService" android:exported="true"
+            android:label="RDPMonitor" android:icon="@drawable/ic_phone_alert"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <service android:name=".alerting.LiveAlertService" android:foregroundServiceType="dataSync"
             android:exported="false" />
     </application>

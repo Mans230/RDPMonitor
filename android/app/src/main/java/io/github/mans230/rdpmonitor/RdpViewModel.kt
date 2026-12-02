@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import io.github.mans230.rdpmonitor.feature.more.Tool
+import io.github.mans230.rdpmonitor.surface.SurfaceCache
 
 enum class Destination(val title: String) { Overview("Overview"), Bandwidth("Bandwidth"), Activity("Activity"), Files("Files"), More("More"), Fleet("Fleet") }
 data class ToolReview(val tool: Tool, val payload: JsonObject, val profileId: String, val nonce: String, val createdAt: Long)
@@ -157,6 +158,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                         try {
                             store.session(result.value)
                             store.save(profile)
+                            SurfaceCache.select(getApplication(), profile)
                         } catch (error: Exception) {
                             api.logout(profile, result.value)
                             throw error
@@ -192,12 +194,14 @@ class RdpViewModel internal constructor(application: Application, private val ap
 
     fun preview() {
         if (_state.value.actionBusy) return
+        SurfaceCache.select(getApplication(), null)
         cancelPairing(); cancelPolling(); documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         _state.value = AppState(profiles = store.profiles(), demo = true, snapshot = DemoData.snapshot())
     }
     fun appIdentityChanged() {
         clearShortCodePairing()
+        SurfaceCache.select(getApplication(), null)
         appIcons.clear()
         iconUnavailable.clear()
         persistedProfileId = null; persistedAt = 0
@@ -312,6 +316,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val profile = store.profiles().firstOrNull { it.origin == origin }?.copy(name = name.trim())
             ?: ServerProfile(name = name.trim(), origin = origin)
         store.save(profile)
+        SurfaceCache.select(getApplication(), profile)
         cancelPairing()
         cancelPolling()
         documentJob?.cancel(); documentGeneration++
@@ -459,6 +464,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         store.pendingUrl(null)
         val profile = store.profiles().firstOrNull { it.id == parsed.pending.profileId && it.origin == parsed.pending.origin }
             ?: run { _state.update { it.copy(message = "The server profile changed. Start sign-in again.") }; return }
+        SurfaceCache.select(getApplication(), profile)
         viewModelScope.launch {
             _state.update { it.copy(busy = true, selected = profile, demo = false, snapshot = null, connected = false, pairingCode = null, pairingUrl = null) }
             try {
@@ -541,6 +547,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val now = SystemClock.elapsedRealtime()
         if (!force && persistedProfileId == profile.id && now - persistedAt < 30_000L) return
         snapshots.save(profile, snapshot)
+        SurfaceCache.refresh(getApplication())
         persistedProfileId = profile.id
         persistedAt = now
     }
@@ -719,6 +726,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                 }
             } finally {
                 store.clearSession(profile.id); store.pending(null); store.pendingUrl(null)
+                SurfaceCache.select(getApplication(), null)
                 snapshots.clear(profile.id)
                 persistedProfileId = null; persistedAt = 0
                 historyProfileId = null; historyFetchedAt = 0

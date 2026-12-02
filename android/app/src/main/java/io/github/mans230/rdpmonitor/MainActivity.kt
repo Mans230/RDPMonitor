@@ -16,6 +16,7 @@ import io.github.mans230.rdpmonitor.core.security.PHONE_INVITE_SCHEME
 import io.github.mans230.rdpmonitor.ui.AppEntry
 import io.github.mans230.rdpmonitor.ui.theme.RdpTheme
 import io.github.mans230.rdpmonitor.ui.components.AppearanceShell
+import io.github.mans230.rdpmonitor.surface.SurfaceLaunch
 
 class MainActivity: ComponentActivity() {
     private val model: RdpViewModel by viewModels()
@@ -28,6 +29,13 @@ class MainActivity: ComponentActivity() {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleLink(intent) }
 
     private fun handleLink(source: Intent) {
+        if (source.component?.className == SurfaceLaunch.COMPONENT && source.action == SurfaceLaunch.ACTION) {
+            setIntent(Intent(this, MainActivity::class.java))
+            overviewLaunch.intValue++
+            model.destination(Destination.Overview)
+            model.closeConnections()
+            return
+        }
         if (source.component?.className == AlertNotifications.OVERVIEW && source.action == AlertNotifications.OPEN) {
             setIntent(Intent(this, MainActivity::class.java))
             val profile = PhoneAlerts.notificationTarget(this, source.getStringExtra("profile")) ?: return
