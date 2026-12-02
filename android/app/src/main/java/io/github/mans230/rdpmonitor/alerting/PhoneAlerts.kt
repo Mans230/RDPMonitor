@@ -75,15 +75,6 @@ internal object PhoneAlerts {
             if (mine) p.getLong("checked", 0) else 0, if (mine) p.getLong("mute", 0) else 0,
             if (mine) p.getString("message", null) else null, rules)
     }
-            return PhoneAlertState(null, null, IncidentBook(), 0, 0, null)
-        val rules = rules(p, owner, profile)
-        if (owner != p.getString("owner", null)) return PhoneAlertState(null, null, IncidentBook(), 0, 0, null, rules)
-        val mine = profile.id == p.getString("id", null) && profile.origin == p.getString("origin", null)
-        return PhoneAlertState(enabledId(c), p.getString("name", null), if (mine) book(p) else IncidentBook(),
-            if (mine) p.getLong("checked", 0) else 0, if (mine) p.getLong("mute", 0) else 0,
-            if (mine) p.getString("message", null) else null, rules)
-    }
-
     @Synchronized fun enable(c: Context, profile: ServerProfile, expectedEnabled: String?): String? {
         val store = DeviceStore(c)
         val owner = store.accountOwner() ?: return "Sign in to enable alerts."

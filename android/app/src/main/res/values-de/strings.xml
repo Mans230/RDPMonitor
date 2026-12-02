@@ -174,4 +174,9 @@
     <!-- Abmelde-Dialog -->
     <string name="sign_out_title">Von RDPMonitor abmelden?</string>
     <string name="sign_out_body">Beendet die Serversitzungen dieser App. Gespeicherte Server bleiben in diesem Workspace auf diesem Gerät.</string>
+    <string name="widget_preview_server">Server</string>
+    <string name="widget_preview_status">Status</string>
+    <string name="widget_preview_metrics">CPU · Arbeitsspeicher · Speicher</string>
+    <string name="widget_preview_last_reading">Letzte Messung</string>
+    <string name="widget_setup">Tippen zum Einrichten</string>
 </resources>
