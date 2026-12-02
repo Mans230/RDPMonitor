@@ -6,13 +6,25 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 /** Focused tests for the pure incident state machine in [evaluate] and its envelope parsing. */
 class IncidentPolicyTest {
     private val base = 1_000_000L
+
+    private fun utc(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
+        ZonedDateTime.of(year, month, day, hour, minute, 0, 0, ZoneId.of("UTC")).toEpochSecond()
+
+    private val quiet = PhoneRules(
+        quiet = true, startMinute = 22 * 60, endMinute = 7 * 60, zone = "UTC",
+    )
+
+    private fun outcomes(events: IncidentBook) = events.history.map { it.outcome }
 
     private fun envelope(
         now: Long = base,
@@ -301,13 +313,24 @@ class IncidentPolicyTest {
         assertTrue(b2.active.isEmpty())
     }
 
-    @Test fun localMuteSuppressesEverything() {
-        val (b1, e1) = evaluate(IncidentBook(), envelope(ts = base, cpu = 99.0), locallyMuted = true)
+    @Test fun localMuteSuppressesNonCriticalButNotCritical() {
+        val (b1, e1) = evaluate(IncidentBook(), envelope(ts = base, cpu = 90.0), locallyMuted = true)
         assertTrue(e1.isEmpty())
         assertTrue(b1.active.containsKey(KEY_RESOURCES))
-        val (b2, e2) = evaluate(b1, envelope(ts = base + 5, cpu = 99.0), locallyMuted = true)
+        assertEquals(listOf("muted"), outcomes(b1))
+        // Repeating the same suppressed decision does not grow history or notify.
+        val (b2, e2) = evaluate(b1, envelope(ts = base + 5, cpu = 90.0), locallyMuted = true)
         assertTrue(e2.isEmpty())
-        assertEquals(setOf(KEY_RESOURCES), b2.active.keys)
+        assertEquals(listOf("muted"), outcomes(b2))
+        // Unmuting catches up exactly once while the danger persists.
+        val (b3, e3) = evaluate(b2, envelope(ts = base + 10, cpu = 90.0), locallyMuted = false)
+        assertEquals(listOf(AlertLevel.Danger), levels(e3))
+        assertEquals(listOf("muted", "delivered"), outcomes(b3))
+
+        // A critical incident is never silenced by an explicit local mute.
+        val (c1, e4) = evaluate(IncidentBook(), envelope(ts = base, cpu = 99.0), locallyMuted = true)
+        assertEquals(listOf(AlertLevel.Critical), levels(e4))
+        assertEquals(listOf("delivered"), outcomes(c1))
     }
 
     @Test fun suppressedDeliveriesCatchUpOnceAfterUnmute() {
@@ -383,6 +406,187 @@ class IncidentPolicyTest {
         assertTrue(e2.isEmpty() && e3.isEmpty())
         assertEquals(b1.active.keys, b2.active.keys)
         assertEquals(b2.lastTs + 2, b3.lastTs)
+    }
+
+    // --- server mute authority and critical bypass ---
+
+    @Test fun serverMuteSuppressesCriticalAndCannotBeOverridden() {
+        val (b1, e1) = evaluate(IncidentBook(), envelope(ts = base, cpu = 99.0, muted = true), false)
+        assertTrue(e1.isEmpty())
+        assertEquals(listOf("server muted"), outcomes(b1))
+        assertEquals(AlertLevel.Critical.name, b1.active.getValue(KEY_RESOURCES).level)
+        // Repeated suppressed samples do not grow history, and no local state overrides the server.
+        val (b2, e2) = evaluate(b1, envelope(ts = base + 5, cpu = 99.0, muted = true), false)
+        assertTrue(e2.isEmpty())
+        assertEquals(1, b2.history.size)
+        // Once the server stops muting, the still-present incident catches up once.
+        val (b3, e3) = evaluate(b2, envelope(ts = base + 10, cpu = 99.0), false)
+        assertEquals(listOf(AlertLevel.Critical), levels(e3))
+        assertEquals(listOf("server muted", "delivered"), outcomes(b3))
+    }
+
+    @Test fun quietHoursSuppressNonCriticalUnlessCriticalBypass() {
+        val early = utc(2026, 1, 2, 1, 58)
+        val night = utc(2026, 1, 2, 2, 0)
+        val noon = utc(2026, 1, 2, 12, 0)
+        // Seed the warning before quiet suppression is evaluated, so the full 120 s hold runs.
+        val (w0, e0) = evaluate(IncidentBook(), envelope(now = early, ts = early, cpu = 65.0), false, quiet)
+        assertTrue(e0.isEmpty())
+        assertTrue(w0.history.isEmpty())
+        val (w1, e1) = evaluate(w0, envelope(now = night, ts = night, cpu = 65.0), false, quiet)
+        assertTrue(e1.isEmpty())
+        assertEquals(listOf("suppressed"), outcomes(w1))
+        // The warning hold still runs; it is delivered once quiet hours end while still present.
+        val (w2, e2) = evaluate(w1, envelope(now = noon, ts = noon, cpu = 65.0), false, quiet)
+        assertEquals(listOf(AlertLevel.Warning), levels(e2))
+        // Critical bypasses quiet hours by default...
+        val (c1, e3) = evaluate(IncidentBook(), envelope(now = night, ts = night, cpu = 99.0), false, quiet)
+        assertEquals(listOf(AlertLevel.Critical), levels(e3))
+        assertEquals(listOf("delivered"), outcomes(c1))
+        // ...and can be disabled independently.
+        val noBypass = quiet.copy(criticalBypass = false)
+        val (c2, e4) = evaluate(IncidentBook(), envelope(now = night, ts = night, cpu = 99.0), false, noBypass)
+        assertTrue(e4.isEmpty())
+        assertEquals(listOf("suppressed"), outcomes(c2))
+    }
+
+    @Test fun quietWindowBoundariesAreInclusiveAtStartAndExclusiveAtEnd() {
+        assertTrue(quiet.quietAt(utc(2026, 1, 2, 22, 0)))
+        assertFalse(quiet.quietAt(utc(2026, 1, 2, 21, 59)))
+        assertTrue(quiet.quietAt(utc(2026, 1, 3, 6, 59)))
+        assertFalse(quiet.quietAt(utc(2026, 1, 3, 7, 0)))
+    }
+
+    // --- per-category filtering ---
+
+    @Test fun disabledCategoriesFilterMeasurementsBeforeSeverity() {
+        val (cpuOff, e1) = evaluate(IncidentBook(), envelope(ts = base, cpu = 99.0, ram = 30.0), false, PhoneRules(cpu = false))
+        assertTrue(e1.isEmpty())
+        assertTrue(cpuOff.active.isEmpty())
+        val (ramOff, e2) = evaluate(IncidentBook(), envelope(ts = base, cpu = 10.0, ram = 99.0), false, PhoneRules(ram = false))
+        assertTrue(e2.isEmpty())
+        assertTrue(ramOff.active.isEmpty())
+        val (diskOff, e3) = evaluate(IncidentBook(), envelope(ts = base, disks = mapOf("C" to 99.0)), false, PhoneRules(disk = false))
+        assertTrue(e3.isEmpty())
+        assertTrue(diskOff.active.isEmpty())
+    }
+
+    @Test fun disabledMetricDoesNotFreezeEnabledRecovery() {
+        val (open, _) = evaluate(IncidentBook(), envelope(ts = base, cpu = 10.0, ram = 90.0), false)
+        assertEquals(AlertLevel.Danger.name, open.active.getValue(KEY_RESOURCES).level)
+        // CPU is disabled and unavailable; only the enabled RAM reading decides health.
+        val rules = PhoneRules(cpu = false)
+        val (b1, e1) = evaluate(open, envelope(ts = base + 5, cpu = null, ram = 40.0), false, rules)
+        assertTrue(e1.isEmpty())
+        val (b2, e2) = evaluate(b1, envelope(ts = base + 190, cpu = null, ram = 40.0), false, rules)
+        assertEquals(listOf(AlertLevel.Recovery), levels(e2))
+    }
+
+    // --- bounded, sanitized notification history ---
+
+    @Test fun historyRecordsSanitizedDeliveryAndRecovery() {
+        val (b1, e1) = evaluate(IncidentBook(), envelope(ts = base, cpu = 90.0, ram = 90.0), false)
+        assertEquals(listOf(AlertLevel.Danger), levels(e1))
+        val entry = b1.history.single()
+        assertEquals(base, entry.time)
+        assertEquals("CPU/RAM", entry.metric)
+        assertEquals(AlertLevel.Danger, entry.level)
+        assertEquals("delivered", entry.outcome)
+        // A CPU-driven incident names only CPU.
+        val (b2, _) = evaluate(IncidentBook(), envelope(ts = base, cpu = 90.0, ram = 20.0), false)
+        assertEquals("CPU", b2.history.single().metric)
+        // Recovery is recorded as a clear, and history stays chronological.
+        val (b3, _) = evaluate(b1, envelope(ts = base + 5, cpu = 40.0, ram = 40.0), false)
+        val (b4, e4) = evaluate(b3, envelope(ts = base + 200, cpu = 40.0, ram = 40.0), false)
+        assertEquals(listOf(AlertLevel.Recovery), levels(e4))
+        assertEquals(AlertLevel.Recovery, b4.history.last().level)
+        assertEquals("delivered", b4.history.last().outcome)
+        assertEquals(b4.history.map { it.time }.sorted(), b4.history.map { it.time })
+    }
+
+    @Test fun historyIsBoundedChronologicalAndHasNoMounts() {
+        val mounts = (0 until 60).associate { "M$it" to 95.0 }
+        val (book, events) = evaluate(IncidentBook(), envelope(ts = base, disks = mounts), false)
+        assertEquals(60, events.size)
+        assertEquals(HISTORY_LIMIT, book.history.size)
+        assertEquals(book.history.map { it.time }.sorted(), book.history.map { it.time })
+        assertTrue(book.history.all { it.metric == "Disk" })
+        assertTrue(book.history.none { entry -> mounts.keys.any { it in entry.metric } })
+    }
+
+    // --- actual post result and process-death persistence ---
+
+    @Test fun failedPostIsRecordedAsBlockedAndNotRetried() {
+        var calls = 0
+        val (b1, e1) = evaluate(IncidentBook(), envelope(ts = base, cpu = 90.0), false,
+            post = { calls++; false })
+        assertTrue(e1.isEmpty())
+        assertEquals(1, calls)
+        assertNull(b1.active.getValue(KEY_RESOURCES).deliveredLevel)
+        assertNull(b1.lastEventLevel)
+        assertEquals(listOf("android blocked"), outcomes(b1))
+        // The same level is not retried on every sample.
+        val (b2, e2) = evaluate(b1, envelope(ts = base + 5, cpu = 90.0), false,
+            post = { calls++; true })
+        assertTrue(e2.isEmpty())
+        assertEquals(1, calls)
+        assertEquals(listOf("android blocked"), outcomes(b2))
+        // An escalation is a new decision and can deliver.
+        val (b3, e3) = evaluate(b2, envelope(ts = base + 10, cpu = 99.0), false,
+            post = { calls++; true })
+        assertEquals(listOf(AlertLevel.Critical), levels(e3))
+        assertEquals(2, calls)
+        assertEquals(listOf("android blocked", "delivered"), outcomes(b3))
+    }
+
+    @Test fun successfulPostsReturnEventsAndAlreadyDeliveredLevelsIgnoreQuietHours() {
+        val day = utc(2026, 1, 3, 12, 0)
+        val night = utc(2026, 1, 3, 23, 0)
+        val posted = mutableListOf<AlertEvent>()
+        val (b1, e1) = evaluate(IncidentBook(), envelope(now = day, ts = day, cpu = 90.0), false, quiet,
+            post = { posted += it; true })
+        assertEquals(1, e1.size)
+        assertEquals(posted, e1)
+        assertEquals(listOf("delivered"), outcomes(b1))
+        assertEquals(AlertLevel.Danger.name, b1.active.getValue(KEY_RESOURCES).decidedLevel)
+        // Entering quiet hours with an unchanged, already-delivered level is not a new decision.
+        val (b2, e2) = evaluate(b1, envelope(now = night, ts = night, cpu = 90.0), false, quiet)
+        assertTrue(e2.isEmpty())
+        assertEquals(listOf("delivered"), outcomes(b2))
+    }
+
+    @Test fun historyAndDedupeSurviveProcessDeath() {
+        val early = utc(2026, 1, 2, 1, 58)
+        val night = utc(2026, 1, 2, 2, 0)
+        val noon = utc(2026, 1, 2, 12, 0)
+        // Seed the warning at night-120 so the 120 s hold is served by the quiet sample.
+        val (seed, seedEvents) = evaluate(IncidentBook(), envelope(now = early, ts = early, cpu = 65.0), false, quiet)
+        assertTrue(seedEvents.isEmpty())
+        val (b1, e1) = evaluate(seed, envelope(now = night, ts = night, cpu = 65.0), false, quiet)
+        assertTrue(e1.isEmpty())
+        assertEquals(listOf("suppressed"), outcomes(b1))
+        // A restarted process must not duplicate the suppressed decision.
+        val revived = decodeIncidentBook(b1.encode())
+        val (b2, e2) = evaluate(revived, envelope(now = night + 60, ts = night + 60, cpu = 65.0), false, quiet)
+        assertTrue(e2.isEmpty())
+        assertEquals(listOf("suppressed"), outcomes(b2))
+        // Catch-up after quiet hours still happens once.
+        val again = decodeIncidentBook(b2.encode())
+        val (b3, e3) = evaluate(again, envelope(now = noon, ts = noon, cpu = 65.0), false, quiet)
+        assertEquals(listOf(AlertLevel.Warning), levels(e3))
+        assertEquals(listOf("suppressed", "delivered"), outcomes(b3))
+
+        // A failed post and its dedupe marker also survive a restart.
+        var calls = 0
+        val (a1, _) = evaluate(IncidentBook(), envelope(ts = base, cpu = 90.0), false,
+            post = { calls++; false })
+        assertEquals(1, calls)
+        val restarted = decodeIncidentBook(a1.encode())
+        val (a2, e4) = evaluate(restarted, envelope(ts = base + 5, cpu = 90.0), false,
+            post = { calls++; true })
+        assertTrue(e4.isEmpty())
+        assertEquals(1, calls)
+        assertEquals(listOf("android blocked"), outcomes(a2))
     }
 }
 
