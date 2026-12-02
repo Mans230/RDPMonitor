@@ -105,6 +105,10 @@ available as a fallback and is required for administration.
 ## Implemented
 
 - Private server profiles, health checks, connection feedback and deletion.
+- **More > Fleet** shows saved servers in the current workspace, with cached
+  readings and available phone alert details for servers still signed in.
+  **Refresh cached readings** rereads this device’s cache without contacting
+  the servers. Select a card to reconnect to that server.
 - Native overview: CPU, memory, disks, rates, sessions, and bounded history chart.
 - Native bandwidth preview: daily totals, download/upload and quota accounting.
 - Activity and process views; grouped Protection, Backups, RDP access, Cloud,
@@ -193,6 +197,7 @@ app/src/main/java/io/github/mans230/rdpmonitor/
   feature/overview/        resource monitoring
   feature/bandwidth/       traffic and quota preview
   feature/activity/        incidents and processes
+  feature/fleet/           saved servers and cached readings
   feature/more/            grouped workflows
   ui/                      navigation, shared chart/components and theme
 ```

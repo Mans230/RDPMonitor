@@ -35,9 +35,9 @@ internal object PhoneAlerts {
         it.profileId == profile.id && it.origin == profile.origin && it.expiresAt > System.currentTimeMillis()
     }
 
-    @Synchronized fun state(c: Context, profile: ServerProfile?): PhoneAlertState {
+    @Synchronized fun state(c: Context, profile: ServerProfile?, owner: String? = DeviceStore(c).accountOwner()): PhoneAlertState {
         val p = prefs(c)
-        if (DeviceStore(c).accountOwner() != p.getString("owner", null) || profile == null)
+        if (owner == null || owner != p.getString("owner", null) || profile == null)
             return PhoneAlertState(null, null, IncidentBook(), 0, 0, null)
         val mine = profile.id == p.getString("id", null) && profile.origin == p.getString("origin", null)
         return PhoneAlertState(enabledId(c), p.getString("name", null), if (mine) book(p) else IncidentBook(),

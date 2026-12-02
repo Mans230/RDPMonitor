@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.mans230.rdpmonitor.alerting.PhoneAlerts
 import io.github.mans230.rdpmonitor.core.model.*
 import io.github.mans230.rdpmonitor.core.network.PanelApi
 import io.github.mans230.rdpmonitor.core.network.ShortCodePairing
@@ -11,6 +12,9 @@ import io.github.mans230.rdpmonitor.core.security.*
 import io.github.mans230.rdpmonitor.core.storage.DeviceStore
 import io.github.mans230.rdpmonitor.core.storage.SnapshotStore
 import io.github.mans230.rdpmonitor.data.DemoData
+import io.github.mans230.rdpmonitor.feature.fleet.FleetAlerts
+import io.github.mans230.rdpmonitor.feature.fleet.FleetCardData
+import io.github.mans230.rdpmonitor.feature.fleet.fleetCards
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -19,7 +23,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import io.github.mans230.rdpmonitor.feature.more.Tool
 
-enum class Destination(val title: String) { Overview("Overview"), Bandwidth("Bandwidth"), Activity("Activity"), Files("Files"), More("More") }
+enum class Destination(val title: String) { Overview("Overview"), Bandwidth("Bandwidth"), Activity("Activity"), Files("Files"), More("More"), Fleet("Fleet") }
 data class ToolReview(val tool: Tool, val payload: JsonObject, val profileId: String, val nonce: String, val createdAt: Long)
 data class AppState(val profiles: List<ServerProfile> = emptyList(), val selected: ServerProfile? = null,
     val demo: Boolean = false, val snapshot: Snapshot? = null, val destination: Destination = Destination.Overview,
@@ -271,6 +275,23 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val session = store.session(owned.id)
         _state.update { it.copy(requestedScope = savedConnectionScope(owned, session, System.currentTimeMillis())) }
         connect(owned.name, owned.origin)
+    }
+
+    internal fun fleetOwner(): String? = store.accountOwner()
+
+    internal suspend fun loadFleet(owner: String): List<FleetCardData>? {
+        if (owner != store.accountOwner() || _state.value.demo) return null
+        val cards = withContext(Dispatchers.IO) {
+            fleetCards(store.profiles(owner), System.currentTimeMillis(),
+                sessionFor = { store.session(it.id, owner) },
+                snapshotFor = { snapshots.loadCached(it, owner) },
+                alertsFor = { profile ->
+                    val alerts = runCatching { PhoneAlerts.state(getApplication(), profile, owner) }.getOrNull()
+                    alerts?.let { FleetAlerts(it.book.activeSummary, it.book.lastSummary, it.mutedUntil) }
+                        ?.takeIf { it.active != null || it.lastIncident != null || it.mutedUntil > 0 }
+                })
+        }
+        return cards.takeIf { owner == store.accountOwner() && !_state.value.demo }
     }
 
     fun connect(name: String, input: String, forcePair: Boolean = false) =

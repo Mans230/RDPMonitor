@@ -78,7 +78,7 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
     fun openWorkspace(firstUse: Boolean) {
         message = null
         val hasServers = model.state.value.profiles.isNotEmpty()
-        workspaceShell = hasServers
+        workspaceShell = hasServers || !firstUse
         page = if (firstUse && !hasServers) EntryPage.Connection else EntryPage.Servers
     }
 

@@ -58,6 +58,21 @@ class AppJourneyTest {
         output.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun emptyFleetIsReachableWithoutConnectingAndBackReturnsToMore() {
+        ui.onNodeWithText("Get started").performClick()
+        ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        dock("More")
+        workspace("Fleet")
+        ui.onNodeWithText("Fleet").performClick()
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText("No saved servers. Add a server to start your fleet.").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("No saved servers. Add a server to start your fleet.").assertIsDisplayed()
+        screenshot("390-fleet-empty")
+        ui.onNodeWithContentDescription("Go back").performClick()
+        ui.onNodeWithText("Server tools").assertIsDisplayed()
+    }
+
     @Test fun phoneAlertsInPreviewCannotStartMonitoring() {
         preview(); dock("More"); workspace("Alerts")
         ui.onNodeWithText("Alerts").performClick()
