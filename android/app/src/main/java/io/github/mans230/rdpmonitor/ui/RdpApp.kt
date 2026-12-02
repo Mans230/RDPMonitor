@@ -42,6 +42,7 @@ import io.github.mans230.rdpmonitor.feature.activity.ActivityScreen
 import io.github.mans230.rdpmonitor.feature.bandwidth.BandwidthScreen
 import io.github.mans230.rdpmonitor.feature.connect.ConnectScreen
 import io.github.mans230.rdpmonitor.feature.files.ServerFilesScreen
+import io.github.mans230.rdpmonitor.feature.fleet.*
 import io.github.mans230.rdpmonitor.feature.more.*
 import io.github.mans230.rdpmonitor.feature.overview.*
 import io.github.mans230.rdpmonitor.ui.components.*
@@ -54,6 +55,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
     val appearance = appearanceAction()
     val snapshot = state.snapshot
+    val isFleet = workspaceContent == null && state.destination == Destination.Fleet
     val samplesPaused by produceState(false, state.selected?.id, snapshot?.capturedAt, state.connected, state.demo) {
         value = false
         if (snapshot != null && state.connected && !state.demo) {
@@ -63,15 +65,16 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     }
     val serverWorkspace = LocalServerWorkspace.current
     val connections = { if (serverWorkspace != null && !state.demo) serverWorkspace() else model.connectScreen() }
-    if (workspaceContent == null && (state.connectionScreen || snapshot == null && !showShell)) {
+    if (workspaceContent == null && (state.connectionScreen || snapshot == null && !showShell && !isFleet)) {
         BackHandler(enabled = snapshot != null && state.connectionScreen) { model.closeConnections() }
         Surface(color = Color.Transparent) { ConnectScreen(state, model, openBrowser) }
         return
     }
     val selected = detail?.let { name -> Feature.entries.firstOrNull { it.name == name } }
     val back = rootBack(detail != null, state.destination)
+    val backDestination = if (isFleet) Destination.More else Destination.Overview
     BackHandler(enabled = workspaceContent == null && back != RootBack.System) {
-        if (back == RootBack.Tools) detail = null else model.destination(Destination.Overview)
+        if (back == RootBack.Tools) detail = null else model.destination(backDestination)
     }
     val route = "${state.selected?.id}:${state.destination}:$detail:$workspaceKey"
     val scroll = rememberSaveable(route, saver = LazyListState.Saver) { LazyListState() }
@@ -80,6 +83,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     val directory: @Composable () -> Unit = {
         MoreScreen(open, { detail = null; connections() },
             { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles,
+            onFleet = { detail = null; model.destination(Destination.Fleet) },
             onAlerts = { detail = "PhoneAlerts" },
             administration = state.administration)
     }
@@ -100,9 +104,18 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     val backAction: (() -> Unit)? = when {
         workspaceContent != null -> { { workspaceBack?.invoke() ?: onNavigate() } }
         back == RootBack.Tools -> { { detail = null } }
-        back == RootBack.Overview -> { { model.destination(Destination.Overview) } }
+        back == RootBack.Overview -> { { model.destination(backDestination) } }
         else -> null
     }
+    val fleetOwner = if (isFleet && !state.demo) model.fleetOwner() else null
+    var fleetRefresh by remember(isFleet, fleetOwner) { mutableIntStateOf(0) }
+    var cards by remember(fleetOwner, state.profiles, state.selected, state.connected, fleetRefresh) {
+        mutableStateOf<List<FleetCardData>?>(null)
+    }
+    LaunchedEffect(fleetOwner, state.profiles, state.selected, state.connected, fleetRefresh) {
+        if (fleetOwner != null) cards = model.loadFleet(fleetOwner)
+    }
+    val fleetNow = if (isFleet) fleetClock(cards) else 0L
     Scaffold(containerColor = Color.Transparent, contentColor = Signal, bottomBar = {
         Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).testTag("section-navigation"), contentAlignment = Alignment.Center) {
             FunctionDock(if (workspaceContent != null) null else selected, if (workspaceContent != null) Destination.More else state.destination,
@@ -115,6 +128,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
             val scrollingInk by animateFloatAsState(if (scroll.isScrollInProgress && LocalMotionEnabled.current) .32f else 0f, if (LocalMotionEnabled.current) tween(140) else snap(), label = "Scroll edge")
             val edgeInk = Signal
             val edge = if (maxWidth < 351.dp) 16.dp else 24.dp
+            val columns = if (isFleet) fleetColumns(maxWidth.coerceAtMost(1104.dp) - edge * 2, LocalDensity.current.fontScale) else 1
             LazyColumn(Modifier.align(Alignment.TopCenter).widthIn(max = 1104.dp).fillMaxHeight().testTag("app-content").drawWithContent {
                     drawContent()
                     if (scroll.canScrollBackward) drawRect(edgeInk.copy(alpha = scrollingInk), size = Size(size.width, 1.dp.toPx()))
@@ -123,15 +137,22 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ShellTopBar(
-                            name = if (workspaceContent != null) null else state.selected?.name ?: snapshot?.host ?: "No server connected",
+                            name = if (workspaceContent != null || isFleet) null else state.selected?.name ?: snapshot?.host ?: "No server connected",
                             status = status, caption = caption,
                             onServers = { detail = null; connections() }, serverEnabled = !state.busy && !state.actionBusy,
                             onBack = backAction,
                             onAccount = if (workspaceContent != null) LocalAppAccount.current else null,
                             accountEnabled = !state.busy && !state.actionBusy,
-                            onRefresh = if (state.demo) null else refreshAll, refreshEnabled = state.connected)
+                            onRefresh = if (state.demo || isFleet) null else refreshAll, refreshEnabled = state.connected)
                     shellPageTitle(selected, state.destination)?.let { PageTitle(it, "") }
                     }
+                }
+                if (isFleet) {
+                    fleetContent(cards, fleetOwner != null, state.demo, columns, fleetNow, state.selected, state.connected,
+                        unreachable = !state.busy && (state.readingsStale || !state.connected && state.message != null),
+                        enabled = !state.busy && !state.actionBusy, onRefresh = { fleetRefresh++ }, onConnections = connections,
+                        onSelect = { profile -> model.destination(Destination.Overview); model.connectSaved(profile) })
+                    return@LazyColumn
                 }
                 if (snapshot != null && !state.demo && (!state.connected || state.readingsStale)) item {
                     StaleReadingBanner(state, onRetry = model::refresh, onSignIn = model::reconnect)
@@ -164,6 +185,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                                 Destination.Bandwidth -> if (state.demo) BandwidthScreen(DemoData.traffic, snapshot, openFiles) else LiveBandwidth(state, model, openBrowser, openFiles)
                                 Destination.Files -> ServerFilesScreen(state, model)
                                 Destination.Activity -> if (state.demo) ActivityScreen(snapshot, DemoData.incidents) else LiveActivity(state, model)
+                                Destination.Fleet -> Unit // Fleet owns the list above, even without a selected server.
                                 Destination.More -> {
                                     directory()
                                 }

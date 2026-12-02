@@ -144,7 +144,7 @@ class MoreScopeLabelTest {
 
     private fun directory(administration: Boolean, onFeature: (Feature) -> Unit = {}) {
         ui.setContent { RdpTheme { Column {
-            MoreScreen(onFeature, onConnections = {}, administration = administration)
+            MoreScreen(onFeature, onConnections = {}, onFleet = {}, administration = administration)
         } } }
         ui.onNodeWithText("Advanced tools").performClick()
     }

@@ -1,6 +1,7 @@
 package io.github.mans230.rdpmonitor.core.storage
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -33,14 +34,16 @@ class DeviceStore(context: Context) {
         return identity.edit().putString("local_owner", owner).putString("connector_owner", owner)
             .remove("subject").remove("email").remove("name").commit()
     }
-    private val namespace: String get() {
-        val owner = identity.getString("connector_owner", null)
+    private fun namespace(owner: String?): String {
         // Keep the legacy private workspace; Google subjects retain their existing namespaces.
         return if (owner == null || owner == "private" || owner == identity.getString("local_owner", null)) ""
         else "." + java.security.MessageDigest.getInstance("SHA-256").digest(owner.toByteArray()).joinToString("") { "%02x".format(it) }
     }
-    private val profiles get() = appContext.getSharedPreferences("server_profiles$namespace", Context.MODE_PRIVATE)
-    private val secrets get() = appContext.getSharedPreferences("encrypted_sessions$namespace", Context.MODE_PRIVATE)
+    private val owner get() = identity.getString("connector_owner", null)
+    private val profiles get() = profilePrefs(owner)
+    private val secrets get() = sessionPrefs(owner)
+    private fun profilePrefs(owner: String?) = appContext.getSharedPreferences("server_profiles${namespace(owner)}", Context.MODE_PRIVATE)
+    private fun sessionPrefs(owner: String?) = appContext.getSharedPreferences("encrypted_sessions${namespace(owner)}", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
     private val alias = "rdpmonitor.device-session.v1"
     private fun key(): SecretKey {
@@ -57,8 +60,8 @@ class DeviceStore(context: Context) {
         val bytes = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         secrets.edit().putString(name, Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
     }
-    private fun get(name: String): String? = runCatching {
-        val encoded = secrets.getString(name, null) ?: return null
+    private fun get(name: String, prefs: SharedPreferences = secrets, clearInvalid: Boolean = true): String? = runCatching {
+        val encoded = prefs.getString(name, null) ?: return null
         val data = Base64.decode(encoded, Base64.NO_WRAP)
         require(data.size > 28)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
@@ -66,10 +69,12 @@ class DeviceStore(context: Context) {
             updateAAD(name.toByteArray())
         }
         cipher.doFinal(data.copyOfRange(12, data.size)).toString(Charsets.UTF_8)
-    }.getOrElse { secrets.edit().remove(name).commit(); null }
+    }.getOrElse { if (clearInvalid) prefs.edit().remove(name).commit(); null }
 
-    fun profiles(): List<ServerProfile> = runCatching {
-        json.decodeFromString<List<ServerProfile>>(profiles.getString("servers", "[]")!!)
+    fun profiles(): List<ServerProfile> = profiles(profiles)
+    internal fun profiles(owner: String): List<ServerProfile> = profiles(profilePrefs(owner))
+    private fun profiles(prefs: SharedPreferences): List<ServerProfile> = runCatching {
+        json.decodeFromString<List<ServerProfile>>(prefs.getString("servers", "[]")!!)
     }.getOrDefault(emptyList())
     fun save(profile: ServerProfile) {
         val list = profiles().filterNot { it.id == profile.id || it.origin == profile.origin } + profile
@@ -79,7 +84,11 @@ class DeviceStore(context: Context) {
         profiles.edit().putString("servers", json.encodeToString(profiles().filterNot { it.id == id })).commit()
         clearSession(id)
     }
-    fun session(id: String): AppSession? = get("session:$id")?.let { runCatching { json.decodeFromString<AppSession>(it) }.getOrNull() }
+    fun session(id: String): AppSession? = decodeSession(get("session:$id"))
+    internal fun session(id: String, owner: String): AppSession? =
+        decodeSession(get("session:$id", sessionPrefs(owner), clearInvalid = false))
+    private fun decodeSession(value: String?): AppSession? =
+        value?.let { runCatching { json.decodeFromString<AppSession>(it) }.getOrNull() }
     fun session(value: AppSession) = put("session:${value.profileId}", json.encodeToString(value))
     fun clearSession(id: String) {
         PhoneAlerts.sessionEnding(appContext, id)
