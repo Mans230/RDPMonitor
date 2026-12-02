@@ -31,7 +31,9 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
     Automation("Automation", "Watch, keep alive and process rules", emptyList()),
     Diagnostics("Diagnostics", "Read-only server reports", emptyList()),
     Reference("Command reference", "Server command documentation", emptyList()),
-    Maintenance("Maintenance", "Cleanup, logs and power controls", emptyList())
+    Maintenance("Maintenance", "Cleanup, logs and power controls", emptyList()),
+    Screen("Screen view", "Live server desktop capture", listOf("Administration-only desktop capture", "No caching or archiving of the image")),
+    Hardening("RDP hardening", "NLA, lockout and administrator posture", listOf("Read-only hardening review", "Explicit unknown and error states", "Guidance instead of unreviewed changes"))
 }
 
 
