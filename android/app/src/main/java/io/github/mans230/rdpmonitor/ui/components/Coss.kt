@@ -95,15 +95,15 @@ import io.github.mans230.rdpmonitor.ui.theme.*
 @Composable fun CossTextButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
                               colors: ButtonColors = ButtonDefaults.textButtonColors(), content: @Composable RowScope.() -> Unit) {
     val interaction = remember { MutableInteractionSource() }
-    TextButton(onClick, modifier.pressMotion(interaction, enabled).heightIn(min = 44.dp), enabled = enabled, shape = RoundedCornerShape(6.dp), colors = colors, interactionSource = interaction, content = content)
+    TextButton(onClick, modifier.pressMotion(interaction, enabled).heightIn(min = 44.dp), enabled = enabled, shape = RoundedCornerShape(50.dp), colors = colors, interactionSource = interaction, content = content)
 }
 
 @Composable fun CossButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-                          colors: ButtonColors = ButtonDefaults.buttonColors(containerColor = Signal, contentColor = Ground), interactionSource: MutableInteractionSource? = null,
+                          colors: ButtonColors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = androidx.compose.ui.graphics.Color(0xFFFFF6F2)), interactionSource: MutableInteractionSource? = null,
                           content: @Composable RowScope.() -> Unit) {
     val phone = LocalConfiguration.current.screenWidthDp < 640
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
-    Button(onClick, modifier.pressMotion(interaction, enabled).heightIn(min = if (phone) 36.dp else 32.dp), enabled = enabled, shape = RoundedCornerShape(8.dp),
+    Button(onClick, modifier.pressMotion(interaction, enabled).heightIn(min = if (phone) 48.dp else 44.dp), enabled = enabled, shape = RoundedCornerShape(50.dp),
         contentPadding = PaddingValues(horizontal = 11.dp), colors = colors, interactionSource = interaction) {
         ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(fontSize = if (phone) 16.sp else 14.sp)) { content() }
     }
@@ -113,7 +113,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                                   colors: ButtonColors = ButtonDefaults.outlinedButtonColors(contentColor = Signal), content: @Composable RowScope.() -> Unit) {
     val phone = LocalConfiguration.current.screenWidthDp < 640
     val interaction = remember { MutableInteractionSource() }
-    OutlinedButton(onClick, modifier.pressMotion(interaction, enabled).heightIn(min = if (phone) 36.dp else 32.dp), enabled = enabled, shape = RoundedCornerShape(8.dp),
+    OutlinedButton(onClick, modifier.pressMotion(interaction, enabled).heightIn(min = if (phone) 48.dp else 44.dp), enabled = enabled, shape = RoundedCornerShape(50.dp),
         contentPadding = PaddingValues(horizontal = 11.dp), border = BorderStroke(1.dp, InputRule), colors = colors, interactionSource = interaction) {
         ProvideTextStyle(MaterialTheme.typography.labelLarge.copy(fontSize = if (phone) 16.sp else 14.sp)) { content() }
     }
@@ -139,20 +139,18 @@ import io.github.mans230.rdpmonitor.ui.theme.*
 }
 
 @Composable fun CossPanel(modifier: Modifier = Modifier, inset: Dp = 20.dp, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Panel, border = BorderStroke(1.dp, Rule)) {
-        Column(Modifier.padding(inset), verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
-    }
+    LiquidCard(modifier, inset = inset, content = content)
 }
 
-@Composable fun CossSegments(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier.background(Tray, RoundedCornerShape(8.dp)).padding(3.dp)) {
+@Composable fun CossSegments(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    Row(modifier.background(Tray, RoundedCornerShape(50.dp)).padding(4.dp)) {
         labels.forEachIndexed { index, label ->
             val interaction = remember { MutableInteractionSource() }
-            val fill by animateColorAsState(if (selected == index) MaterialTheme.colorScheme.surfaceContainerHighest else Tray, if (LocalMotionEnabled.current) androidx.compose.animation.core.tween(160) else androidx.compose.animation.core.snap(), label = "Segment selection")
-            Surface(Modifier.weight(1f).pressMotion(interaction).selectable(selected == index, interactionSource = interaction, indication = androidx.compose.foundation.LocalIndication.current, role = Role.Tab, onClick = { onSelect(index) }),
-                shape = RoundedCornerShape(6.dp), color = fill) {
+            val fill by animateColorAsState(if (selected == index) Signal else Tray, if (LocalMotionEnabled.current) androidx.compose.animation.core.tween(160) else androidx.compose.animation.core.snap(), label = "Segment selection")
+            Surface(Modifier.weight(1f).pressMotion(interaction, enabled).selectable(selected == index, enabled = enabled, interactionSource = interaction, indication = androidx.compose.foundation.LocalIndication.current, role = Role.Tab, onClick = { onSelect(index) }),
+                shape = RoundedCornerShape(50.dp), color = fill) {
                 Box(Modifier.padding(horizontal = 8.dp, vertical = 12.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                    Text(label, color = if (selected == index) Signal else Muted, style = MaterialTheme.typography.labelLarge)
+                    Text(label, color = if (selected == index) Ground else Muted, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -168,7 +166,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
         Text(label, style = labelStyle)
         val phone = LocalConfiguration.current.screenWidthDp < 640
         val ink = if (enabled) Signal else Muted
-        BasicTextField(value, onValueChange, modifier = Modifier.fillMaxWidth().heightIn(min = if (phone) 36.dp else 32.dp)
+        BasicTextField(value, onValueChange, modifier = Modifier.fillMaxWidth().heightIn(min = if (phone) 48.dp else 44.dp)
             .onFocusChanged { focused = it.isFocused }
             .background(if (LocalDarkAppearance.current) androidx.compose.ui.graphics.Color.White.copy(alpha = .0256f) else Ground, RoundedCornerShape(8.dp))
             .then(Modifier.semantics { contentDescription = label })

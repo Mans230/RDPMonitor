@@ -2,6 +2,9 @@ package io.github.mans230.rdpmonitor
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
@@ -44,7 +47,7 @@ class ShellHeaderTest {
         header()
         val bar = bounds("shell-top-bar")
         check(bar.height <= 64f) { "The shared header is no longer one compact row: ${bar.height}px tall." }
-        val tops = listOf("shell-server", "shell-theme", "shell-appearance", "shell-refresh").map { bounds(it).top }
+        val tops = listOf("shell-server", "shell-theme", "shell-refresh").map { bounds(it).top }
         check(tops.max() - tops.min() <= 4f) { "Header controls left a single row: $tops" }
         ui.onNodeWithTag("shell-server").assertIsDisplayed()
         // The selector carries the connection state and the newest sample time, not a second row.
@@ -145,10 +148,10 @@ class MoreScopeLabelTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     private fun directory(administration: Boolean, onFeature: (Feature) -> Unit = {}) {
-        ui.setContent { RdpTheme { Column {
+        ui.setContent { RdpTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
             MoreScreen(onFeature, onConnections = {}, administration = administration)
         } } }
-        ui.onNodeWithText("Advanced tools").performClick()
+        ui.onNodeWithText("Advanced tools").performScrollTo().performClick()
     }
 
     @Test fun monitoringModeLabelsAdministrationOnlyRows() {
@@ -175,8 +178,15 @@ class ShellHeaderJourneyTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val model get() = ViewModelProvider(ui.activity)[RdpViewModel::class.java]
     private fun dock(label: String) {
+        if (label in setOf("Protection", "Backups")) {
+            dock("Manage")
+            ui.onNodeWithTag("app-content").performScrollToNode(hasTestTag("feature-$label"))
+            ui.onNodeWithTag("feature-$label").performClick()
+            return
+        }
+        val tab = if (label == "More") "Manage" else label
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
-        ui.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(hasTestTag("section-navigation"))).performClick()
+        ui.onNode(hasText(tab) and hasClickAction() and hasAnyAncestor(hasTestTag("section-navigation"))).performClick()
     }
 
     @Test fun shellKeepsOneCompactHeaderAndNoRepeatedPageChrome() {

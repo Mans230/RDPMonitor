@@ -34,20 +34,20 @@ class ServerEntryJourneyTest {
         ui.onNodeWithTag("add-server-heading").assertIsDisplayed()
         val range = form.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
         assertEquals(0f, range.value(), 0f)
-        ui.onNodeWithText("Get pairing code").assertIsDisplayed()
+        ui.onNodeWithText("Check private connection").assertIsDisplayed()
     }
     @Test fun validatesBeforeCallingTheRealConnectionBoundary() {
         val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]
         var submitted: Pair<String, String>? = null
         ui.setContent { RdpTheme { ConnectScreen(AppState(), model, {}, connect = { name, url -> submitted = name to url }) } }
-        ui.onNodeWithText("Get pairing code").performClick()
+        ui.onNodeWithText("Check private connection").performClick()
         ui.onNodeWithText("Use your server's private HTTPS address.").assertExists()
         ui.onNodeWithContentDescription("Server name").performTextInput(" Work ")
         ui.onNodeWithContentDescription("Server address").performTextInput("http://work.tailnet.ts.net")
-        ui.onNodeWithText("Get pairing code").performClick()
+        ui.onNodeWithText("Check private connection").performClick()
         ui.runOnIdle { assertNull(submitted) }
         ui.onNodeWithContentDescription("Server address").performTextReplacement("https://work.tailnet.ts.net")
-        ui.onNodeWithText("Get pairing code").performClick()
+        ui.onNodeWithText("Check private connection").performClick()
         ui.runOnIdle { assertEquals("Work" to "https://work.tailnet.ts.net", submitted); assertFalse(model.state.value.connected) }
     }
     @Test fun serverAddressAloneCanStartPairing() {
@@ -55,7 +55,7 @@ class ServerEntryJourneyTest {
         var submitted: Pair<String, String>? = null
         ui.setContent { RdpTheme { ConnectScreen(AppState(), model, {}, connect = { name, url -> submitted = name to url }) } }
         ui.onNodeWithContentDescription("Server address").performTextInput("https://work.example.test:9443")
-        ui.onNodeWithText("Get pairing code").performClick()
+        ui.onNodeWithText("Check private connection").performClick()
         ui.runOnIdle { assertEquals("work" to "https://work.example.test:9443", submitted) }
     }
     @Test fun approvalCodeAndScopeRemainVisibleBeforeBrowserLaunch() {
@@ -66,7 +66,7 @@ class ServerEntryJourneyTest {
             pairingCode = "ABCD-1234", pairingUrl = url, pairingExpiresAt = System.currentTimeMillis() + 600000, requestedScope = "administration")
         ui.setContent { RdpTheme { ConnectScreen(state, model, { opened = it }) } }
         ui.onNodeWithText("ABCD-1234").performScrollTo().assertIsDisplayed()
-        ui.onNodeWithText("Administration").assertExists()
+        ui.onAllNodesWithText("Administration").assertCountEquals(2)
         ui.runOnIdle { assertNull(opened); assertFalse(model.state.value.connected) }
         ui.onNodeWithText("Continue in browser").assertIsDisplayed().performClick()
         ui.runOnIdle { assertEquals(url, opened); assertFalse(model.state.value.connected) }

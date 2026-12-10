@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,6 +53,8 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     workspaceBack: (() -> Unit)? = null, onNavigate: () -> Unit = {}) {
     val state by model.state.collectAsStateWithLifecycle()
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    var detailReturn by rememberSaveable { mutableStateOf(Destination.More) }
+    var filesReturn by rememberSaveable { mutableStateOf(Destination.More) }
     val appearance = appearanceAction()
     val snapshot = state.snapshot
     val samplesPaused by produceState(false, state.selected?.id, snapshot?.capturedAt, state.connected, state.demo) {
@@ -71,17 +74,18 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     val selected = detail?.let { name -> Feature.entries.firstOrNull { it.name == name } }
     val back = rootBack(detail != null, state.destination)
     BackHandler(enabled = workspaceContent == null && back != RootBack.System) {
-        if (back == RootBack.Tools) detail = null else model.destination(Destination.Overview)
+        if (back == RootBack.Tools) { detail = null; model.destination(detailReturn) }
+        else model.destination(if (state.destination == Destination.Files) filesReturn else Destination.Overview)
     }
     val route = "${state.selected?.id}:${state.destination}:$detail:$workspaceKey"
     val scroll = rememberSaveable(route, saver = LazyListState.Saver) { LazyListState() }
-    val open: (Feature) -> Unit = { model.closeForm(); model.destination(Destination.More); detail = it.name }
-    val openFiles = { detail = null; model.destination(Destination.Files) }
+    val open: (Feature) -> Unit = { model.closeForm(); if (detail == null) detailReturn = state.destination; model.destination(Destination.More); detail = it.name }
+    val openFiles = { filesReturn = state.destination; detail = null; model.destination(Destination.Files) }
     val directory: @Composable () -> Unit = {
         MoreScreen(open, { detail = null; connections() },
             { model.destination(Destination.Bandwidth) }, { model.destination(Destination.Activity) }, openFiles,
-            onAlerts = { detail = "PhoneAlerts" },
-            administration = state.administration)
+            onAlerts = { detailReturn = state.destination; detail = "PhoneAlerts" },
+            administration = state.administration, demo = state.demo)
     }
     ActionReviewDialog(state, model)
     OperationFeedback(state, model, openBrowser)
@@ -99,8 +103,8 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     }
     val backAction: (() -> Unit)? = when {
         workspaceContent != null -> { { workspaceBack?.invoke() ?: onNavigate() } }
-        back == RootBack.Tools -> { { detail = null } }
-        back == RootBack.Overview -> { { model.destination(Destination.Overview) } }
+        back == RootBack.Tools -> { { detail = null; model.destination(detailReturn) } }
+        back == RootBack.Overview -> { { model.destination(if (state.destination == Destination.Files) filesReturn else Destination.Overview) } }
         else -> null
     }
     Scaffold(containerColor = Color.Transparent, contentColor = Signal, bottomBar = {
@@ -108,6 +112,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
             FunctionDock(if (workspaceContent != null) null else selected, if (workspaceContent != null) Destination.More else state.destination,
                 { onNavigate(); detail = null; model.closeForm(); model.destination(Destination.Overview) }, { onNavigate(); open(it) },
                 { onNavigate(); detail = null; model.closeForm(); model.destination(Destination.More) },
+                bandwidth = { onNavigate(); detail = null; model.closeForm(); model.destination(Destination.Bandwidth) },
                 scrolling = scroll.isScrollInProgress, activity = { onNavigate(); detail = null; model.destination(Destination.Activity) })
         }
     }) { padding ->
@@ -160,7 +165,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                             null -> when (state.destination) {
                                 Destination.Overview -> OverviewScreen(snapshot, state,
                                     onBandwidth = { model.destination(Destination.Bandwidth) },
-                                    onProtection = { open(Feature.Protection) }, onBackups = { open(Feature.Backups) })
+                                    onProtection = { open(Feature.Protection) }, onBackups = { open(Feature.Backups) }, onHistory = { open(Feature.History) })
                                 Destination.Bandwidth -> if (state.demo) BandwidthScreen(DemoData.traffic, snapshot, openFiles) else LiveBandwidth(state, model, openBrowser, openFiles)
                                 Destination.Files -> ServerFilesScreen(state, model)
                                 Destination.Activity -> if (state.demo) ActivityScreen(snapshot, DemoData.incidents) else LiveActivity(state, model)
@@ -212,45 +217,44 @@ internal fun sectionDocumentPaths(selected: Feature?, destination: Destination, 
 }
 
 @Composable internal fun FunctionDock(selected: Feature?, destination: Destination, overview: () -> Unit,
-    open: (Feature) -> Unit, more: () -> Unit, scrolling: Boolean = false, activity: () -> Unit = {}) {
+    open: (Feature) -> Unit, more: () -> Unit, scrolling: Boolean = false, activity: () -> Unit = {}, bandwidth: () -> Unit = {}) {
     val motion = LocalMotionEnabled.current
     val dockScale by animateFloatAsState(if (scrolling && motion) .985f else 1f,
         if (motion) spring(dampingRatio = 1f, stiffness = 550f) else snap(), label = "Dock scroll response")
     BoxWithConstraints {
         GlassSurface(Modifier.shadow(7.dp, RoundedCornerShape(38.dp)).graphicsLayer { scaleX = dockScale; scaleY = dockScale }, radius = 38.dp, blur = 18.dp) {
             BoxWithConstraints(Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(5.dp)) {
-                val labels = listOf("Overview", "Protection", "Backups", "Activity", "More")
-                val features = listOf(null, Feature.Protection, Feature.Backups, null, null)
+                val labels = listOf("Overview", "Bandwidth", "Activity", "Manage")
                 val activeIndex = when {
-                    selected == null && destination == Destination.Overview -> 0
-                    selected == Feature.Protection -> 1
-                    selected == Feature.Backups -> 2
-                    selected == null && destination == Destination.Activity -> 3
-                    else -> 4
+                    selected != null -> 3
+                    destination == Destination.Overview -> 0
+                    destination == Destination.Bandwidth -> 1
+                    destination == Destination.Activity -> 2
+                    else -> 3
                 }
-                val cell = maxWidth / 5
+                val cell = maxWidth / 4
                 val position by animateDpAsState(cell * activeIndex,
                     if (motion) spring(dampingRatio = .86f, stiffness = 480f) else snap(), label = "Dock selection position")
                 Box(Modifier.matchParentSize()) {
                     Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(position.roundToPx(), 0) }.width(cell).fillMaxHeight()
-                        .background(if (LocalDarkAppearance.current) Ground else Color.White, RoundedCornerShape(32.dp)).testTag("dock-indicator"))
+                        .background(Signal, RoundedCornerShape(32.dp)).testTag("dock-indicator"))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     labels.forEachIndexed { index, label ->
                         val active = index == activeIndex
                         val interaction = remember { MutableInteractionSource() }
-                        val tint by animateColorAsState(if (active) Signal else Muted,
+                        val tint by animateColorAsState(if (active) Ground else Muted,
                             if (motion) tween(160) else snap(), label = "Navigation tint")
                         val lift by animateFloatAsState(if (active && motion) -1.5f else 0f,
                             if (motion) spring(dampingRatio = .8f, stiffness = 600f) else snap(), label = "Navigation icon lift")
-                        val icon = when (index) { 0 -> Icons.Outlined.Dashboard; 1 -> Icons.Outlined.VerifiedUser; 2 -> CossIcons.Archive; 3 -> CossIcons.Activity; else -> Icons.Outlined.Apps }
+                        val icon = when (index) { 0 -> Icons.Outlined.Dashboard; 1 -> CossIcons.Activity; 2 -> Icons.AutoMirrored.Outlined.List; else -> Icons.Outlined.MoreHoriz }
                         Column(Modifier.weight(1f).pressMotion(interaction)
                             .selectable(active, interactionSource = interaction, indication = LocalIndication.current, role = Role.Tab,
-                                onClick = { when (index) { 0 -> overview(); 3 -> activity(); 4 -> more(); else -> features[index]?.let(open) } })
+                                onClick = { when (index) { 0 -> overview(); 1 -> bandwidth(); 2 -> activity(); else -> more() } })
                             .padding(horizontal = 2.dp, vertical = 8.dp).heightIn(min = 44.dp),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Icon(icon, null, Modifier.size(18.dp).graphicsLayer { translationY = lift.dp.toPx() }, tint = tint)
-                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = tint)
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = if (LocalDensity.current.fontScale >= 1.5f) 9.sp else 10.sp, color = tint)
                         }
                     }
                 }

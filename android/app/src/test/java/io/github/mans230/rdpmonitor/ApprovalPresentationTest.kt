@@ -31,8 +31,8 @@ class ApprovalPresentationTest {
         ui.onNodeWithText("Approve server tools.").assertIsDisplayed()
         ui.onNodeWithText("Google sign-in does not grant server permissions.", substring = true).assertIsDisplayed()
         ui.onNodeWithText("Request administration").assertIsDisplayed().assertIsEnabled()
-        ui.onNodeWithText("Add your server.").assertDoesNotExist()
-        ui.onNodeWithText("Get pairing code").assertDoesNotExist()
+        ui.onNodeWithText("Connect your server").assertDoesNotExist()
+        ui.onNodeWithText("Check private connection").assertDoesNotExist()
         ui.runOnIdle {
             val view = ui.activity.window.decorView
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)

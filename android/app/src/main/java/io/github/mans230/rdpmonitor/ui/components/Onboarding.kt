@@ -28,7 +28,7 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /** Native insets replace the reference's fixed artboard height; its content geometry is preserved. */
 @Composable fun OnboardingScaffold(onBack: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
-                                  footer: (@Composable () -> Unit)? = null, content: @Composable BoxScope.() -> Unit) {
+                                  footer: (@Composable () -> Unit)? = null, headerTitle: String = "RDPMonitor", content: @Composable BoxScope.() -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().then(pageMotion(onBack != null)).background(Ground).safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         val narrow = maxWidth < 350.dp
         Column(Modifier.widthIn(max = 410.dp).fillMaxSize().padding(horizontal = if (narrow) 20.dp else 24.dp, vertical = 24.dp)) {
@@ -36,7 +36,7 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
                 if (onBack != null) MotionIconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Go back", Modifier.size(18.dp))
                 } else Icon(CossIcons.Server, null, Modifier.size(21.dp))
-                Text("RDPMonitor", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = if (narrow) 14.sp else 15.sp, letterSpacing = (-.4).sp))
+                Text(headerTitle, Modifier.weight(1f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium.copy(fontFamily = if (headerTitle == "PAIRING") MonoFont else InterfaceFont, fontSize = if (headerTitle == "PAIRING") 10.sp else if (narrow) 14.sp else 15.sp, letterSpacing = (-.4).sp))
                 actions()
                 val toggle = LocalToggleAppearance.current; val dark = LocalDarkAppearance.current
                 MotionIconButton(onClick = toggle, modifier = Modifier.size(44.dp).offset(x = 7.dp)) {

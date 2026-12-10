@@ -40,7 +40,7 @@ class GoogleEntryJourneyTest {
         ui.runOnIdle { result.completeExceptionally(IllegalStateException("Fixture provider failed")) }
         ui.waitUntil(5_000) { ui.onAllNodesWithText("Signing in").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithText("Continue without Google").assertIsDisplayed().performClick()
-        ui.onNodeWithText("Add your server.").assertIsDisplayed()
+        ui.onNodeWithText("Connect your server").assertIsDisplayed()
         ui.runOnIdle {
             assertNotNull(DeviceStore(ui.activity).accountOwner())
             assertNull(ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE).getString("subject", null))
@@ -64,7 +64,7 @@ class GoogleEntryJourneyTest {
         ui.onNodeWithText("Continue with Google").performClick()
         ui.onNodeWithText("Signing in").assertIsDisplayed()
         ui.runOnIdle { result.complete(GoogleProfile("fixture-google-subject", "fixture@example.test", "Sample account")) }
-        ui.onNodeWithText("Add your server.").assertIsDisplayed()
+        ui.onNodeWithText("Connect your server").assertIsDisplayed()
         ui.onNodeWithText("Server name").assertIsDisplayed()
         ui.runOnIdle {
             val preferences = ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
@@ -119,7 +119,7 @@ class GoogleEntryJourneyTest {
         ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Continue with Google").assertIsEnabled()
         ui.runOnIdle { result.complete(GoogleProfile("late-subject", "late@example.test", "Late")) }
-        ui.onNodeWithText("Add your server.").assertDoesNotExist()
+        ui.onNodeWithText("Connect your server").assertDoesNotExist()
         ui.runOnIdle { assertNull(ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE).getString("subject", null)) }
     }
 
@@ -150,8 +150,8 @@ class GoogleEntryJourneyTest {
         ui.onNode(hasText("Overview") and hasClickAction()).performClick()
         ui.onNodeWithText("Server disconnected").assertIsDisplayed()
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
-        ui.onNode(hasText("More") and hasClickAction()).performClick()
-        ui.onNodeWithText("Server tools").assertIsDisplayed()
+        ui.onNode(hasText("Manage") and hasClickAction()).performClick()
+        ui.onNodeWithText("Manage & maintain").assertIsDisplayed()
         ui.onNodeWithText("Server disconnected").assertDoesNotExist()
         ui.onNodeWithContentDescription("Server connections").performClick()
         ui.onNodeWithText("Work server").assertIsDisplayed()
@@ -187,7 +187,7 @@ class GoogleEntryJourneyTest {
         val model = start(CompletableDeferred())
         ui.runOnIdle { assertNull(DeviceStore(ui.activity).accountOwner()) }
         ui.onNodeWithText("Get started").performClick()
-        ui.onNodeWithText("Add your server.").assertIsDisplayed()
+        ui.onNodeWithText("Connect your server").assertIsDisplayed()
         ui.onNodeWithText("Owner A server").assertDoesNotExist()
         ui.runOnIdle {
             assertTrue(model.state.value.profiles.isEmpty())
@@ -243,11 +243,11 @@ class GoogleEntryJourneyTest {
                 ui.onNodeWithText("Continue with Google").assertIsDisplayed().performClick()
                 ui.runOnIdle { result.complete(GoogleProfile("screenshot-subject", "fixture@example.test", "Fixture")) }
             }
-            ui.onNodeWithText("Add your server.").assertIsDisplayed()
+            ui.onNodeWithText("Connect your server").assertIsDisplayed()
             capture("$width-onboarding-server-$theme")
             val input = ui.onNodeWithContentDescription("Server name").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
             assertEquals("", input)
-            ui.onNodeWithText("Get pairing code").assertIsDisplayed()
+            ui.onNodeWithText("Check private connection").assertIsDisplayed()
             ui.onNodeWithText("Explore offline demo").assertDoesNotExist()
             ui.onNodeWithContentDescription("Go back").performClick()
             ui.onNodeWithText("Server connections").assertIsDisplayed()

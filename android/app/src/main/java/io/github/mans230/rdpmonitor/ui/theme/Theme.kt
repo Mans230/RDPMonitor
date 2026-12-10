@@ -20,31 +20,33 @@ val Panel: Color @Composable get() = MaterialTheme.colorScheme.surface
 val Rule: Color @Composable get() = MaterialTheme.colorScheme.outline
 val Muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 val Signal: Color @Composable get() = MaterialTheme.colorScheme.onSurface
-val Warning: Color @Composable get() = Signal
+val Accent = Color(0xFFE55228)
+val Warning: Color @Composable get() = if (LocalDarkAppearance.current) Color(0xFFE0A052) else Color(0xFFB4691A)
+val MonoFont = FontFamily(Font(R.font.geistmono))
 val Tray: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainer
-val InputRule: Color @Composable get() = if (LocalDarkAppearance.current) Color(0xFF292929) else Color(0xFFE5E5E5)
+val InputRule: Color @Composable get() = if (LocalDarkAppearance.current) Color(0xFF41423D) else Color(0xFFD6D8D3)
 val LocalDarkAppearance = staticCompositionLocalOf { true }
 val LocalToggleAppearance = staticCompositionLocalOf<() -> Unit> { {} }
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
 val InterfaceFont = FontFamily(
-    Font(R.font.inter, FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
-    Font(R.font.inter, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
-    Font(R.font.inter, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
-    Font(R.font.inter, FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700))))
+    Font(R.font.geist, FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
+    Font(R.font.geist, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+    Font(R.font.geist, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
+    Font(R.font.geist, FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700))))
 val ReadingStyle = TextStyle(fontFamily = InterfaceFont, fontFeatureSettings = "tnum")
 
 @Composable fun RdpTheme(content: @Composable () -> Unit) {
     val preferences = LocalContext.current.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE)
     var dark by remember { mutableStateOf(preferences.getBoolean("dark", true)) }
-    val ground = if (dark) Color(0xFF202023) else Color(0xFFF2F2F4)
-    val panel = if (dark) Color(0xFF131315) else Color(0xFFFDFDFE)
-    val ink = if (dark) Color(0xFFF7F7F9) else Color(0xFF19191D)
-    val muted = if (dark) Color(0xFFABABB5) else Color(0xFF62626F)
-    val tray = if (dark) Color(0xFF242429) else Color(0xFFEDEDF0)
-    val rule = if (dark) Color(0xFF34343A) else Color(0xFFDDDDE3)
-    val raised = if (dark) Color(0xFF303030) else Color(0xFFECECEC)
+    val ground = if (dark) Color(0xFF121311) else Color(0xFFF1EFE9)
+    val panel = if (dark) Color(0xFF252722) else Color(0xFFFCFBF8)
+    val ink = if (dark) Color(0xFFF2F0EA) else Color(0xFF161A19)
+    val muted = if (dark) Color(0xFF9A9C94) else Color(0xFF63675F)
+    val tray = if (dark) Color(0xFF232520) else Color(0xFFE8E8E2)
+    val rule = if (dark) Color(0xFF42443D) else Color(0xFFD2D4CC)
+    val raised = if (dark) Color(0xFF33362F) else Color(0xFFE3E5DE)
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
-        primary = ink, onPrimary = ground, background = ground, onBackground = ink,
+        primary = Accent, onPrimary = Color(0xFFFFF6F2), background = ground, onBackground = ink,
         surface = panel, onSurface = ink, onSurfaceVariant = muted, surfaceVariant = tray,
         secondary = ink, onSecondary = ground, tertiary = ink, onTertiary = ground,
         primaryContainer = raised, onPrimaryContainer = ink, secondaryContainer = raised, onSecondaryContainer = ink,
@@ -53,7 +55,7 @@ val ReadingStyle = TextStyle(fontFamily = InterfaceFont, fontFeatureSettings = "
         surfaceContainerLowest = panel, surfaceContainerLow = tray, surfaceContainer = tray,
         surfaceContainerHigh = tray, surfaceContainerHighest = raised,
         inverseSurface = ink, inverseOnSurface = ground, inversePrimary = ground,
-        error = ink, onError = ground, errorContainer = tray, onErrorContainer = ink)
+        error = if (dark) Color(0xFFEE7B66) else Color(0xFFB3341E), onError = Color.White, errorContainer = tray, onErrorContainer = ink)
     val view = LocalView.current
     SideEffect {
         (view.context as? android.app.Activity)?.window?.let { window ->
@@ -64,7 +66,7 @@ val ReadingStyle = TextStyle(fontFamily = InterfaceFont, fontFeatureSettings = "
     }
     MaterialTheme(colorScheme = scheme,
         shapes = Shapes(extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(6.dp),
-            medium = RoundedCornerShape(10.dp), large = RoundedCornerShape(12.dp), extraLarge = RoundedCornerShape(8.dp)),
+            medium = RoundedCornerShape(18.dp), large = RoundedCornerShape(28.dp), extraLarge = RoundedCornerShape(28.dp)),
         typography = Typography(titleLarge = TextStyle(fontFamily = InterfaceFont, fontSize = 23.sp, fontWeight = FontWeight.SemiBold),
             titleMedium = TextStyle(fontFamily = InterfaceFont, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
             bodyLarge = TextStyle(fontFamily = InterfaceFont, fontSize = 14.sp, lineHeight = 21.sp), bodyMedium = TextStyle(fontFamily = InterfaceFont, fontSize = 13.sp, lineHeight = 19.sp),
