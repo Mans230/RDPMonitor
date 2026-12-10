@@ -60,12 +60,10 @@ private fun filesNotice(info: DataResult<TransferLimits>?, administration: Boole
         "The Windows owner has to prepare the dedicated transfer folder before files can be listed.", listOf(FilesFix.Refresh))
     info is DataResult.SignInRequired -> FilesNotice("Session ended", "Sign in again to use this server's files.", listOf(FilesFix.SignIn))
     info is DataResult.PairingUnavailable -> FilesNotice("Transfers are not enabled here",
-        "This server has no file-transfer API. On Windows, create the transfer folder, enable mobile file transfers and restart the panel.",
+        "On Windows, enable file transfers and prepare the dedicated transfer folder. An older server may also need updating.",
         listOf(FilesFix.Refresh))
-    info is DataResult.Failed -> FilesNotice(info.message,
-        if (administration) "This server refused the file request. Nothing was transferred."
-        else "A monitoring connection can browse and download only. Uploading or changing files needs an owner-approved administration connection.",
-        if (administration) listOf(FilesFix.Refresh) else listOf(FilesFix.Administration, FilesFix.Refresh))
+    info is DataResult.Failed -> FilesNotice("Could not open server files", info.message,
+        if (administration) listOf(FilesFix.SignIn, FilesFix.Refresh) else listOf(FilesFix.Administration, FilesFix.Refresh))
     else -> FilesNotice("Transfers are unavailable", "This server refused the file request. Nothing was transferred.", listOf(FilesFix.Refresh))
 }
 
@@ -77,11 +75,11 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
     if (client == null) {
         Notice(if (state.demo) "Connect to a real server to transfer files." else "Reconnect to open server files.")
     } else key(state.selected?.id) {
-        ConnectedFiles(client, state.administration, model)
+        ConnectedFiles(client, state.administration, { model.reconnect() }, { model.reconnect(management = true) })
     }
 }
 
-@Composable private fun ConnectedFiles(client: PanelApi.FilesConnection, administration: Boolean, model: RdpViewModel) {
+@Composable internal fun ConnectedFiles(client: PanelApi.FilesConnection, administration: Boolean, onSignIn: () -> Unit, onAdministration: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var reload by remember { mutableIntStateOf(0) }
@@ -109,8 +107,8 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
 
     fun runFix(fix: FilesFix) {
         when (fix) {
-            FilesFix.SignIn -> model.reconnect()
-            FilesFix.Administration -> model.reconnect(management = true)
+            FilesFix.SignIn -> onSignIn()
+            FilesFix.Administration -> onAdministration()
             FilesFix.Refresh -> { clearResult(); recheck++ }
         }
     }

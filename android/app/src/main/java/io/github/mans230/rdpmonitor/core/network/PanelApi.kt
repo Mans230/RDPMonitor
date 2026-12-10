@@ -302,8 +302,8 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
             in 300..399 -> DataResult.SignInRequired
             401 -> DataResult.SignInRequired
             403 -> DataResult.Failed(if (session()?.scope == "monitoring:read")
-                "This monitoring connection does not have permission for that file operation. Approve administration access on Windows to use file transfers."
-                else "This server did not allow that file operation for this connection.")
+                "This monitoring connection cannot perform that file operation. The Windows owner can allow monitoring downloads; uploads require administration approval."
+                else "The Windows server refused file access for this connection. Check its file-transfer permissions, or sign in again.")
             404, 501 -> DataResult.PairingUnavailable
             409 -> DataResult.Failed("The file or transfer changed. Refresh its status and try again.")
             412, 416 -> DataResult.Failed("The server file changed. Refresh the folder and start a fresh download.")

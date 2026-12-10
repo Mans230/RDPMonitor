@@ -32,6 +32,22 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GoogleEntryJourneyTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    @Test fun googleFailureHasADirectLocalRecoveryWithoutGrantingServerAccess() {
+        val result = CompletableDeferred<GoogleProfile>()
+        val model = start(result)
+        ui.onNodeWithText("Use a Google workspace").performClick()
+        ui.onNodeWithText("Continue with Google").performClick()
+        ui.runOnIdle { result.completeExceptionally(IllegalStateException("Fixture provider failed")) }
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("Signing in").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithText("Continue without Google").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Add your server.").assertIsDisplayed()
+        ui.runOnIdle {
+            assertNotNull(DeviceStore(ui.activity).accountOwner())
+            assertNull(ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE).getString("subject", null))
+            assertFalse(model.state.value.connected)
+            assertFalse(model.state.value.administration)
+        }
+    }
     private fun start(result: CompletableDeferred<GoogleProfile>): RdpViewModel {
         // Keep each Robolectric application's profile storage isolated from cached default factories.
         val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]

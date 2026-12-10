@@ -40,7 +40,7 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
     val account = LocalAppAccount.current
     val appearance = appearanceAction()
     var advanced by rememberSaveable { mutableStateOf(false) }
-    val primary = listOf(Feature.Processes, Feature.RdpAccess, Feature.Commands, Feature.Settings)
+    val primary = listOf(Feature.Processes, Feature.History, Feature.RdpAccess, Feature.Commands, Feature.Settings)
     val advancedTools = Feature.entries.filterNot { it in primary }
     fun matches(text: String) = text.contains(query.trim(), ignoreCase = true)
     fun features(rows: List<Feature>) = rows.filter { matches("${it.title} ${it.summary}") }
@@ -52,18 +52,26 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
     val showConnections = matches("Server connections")
     PageTitle("Server tools", "")
     CossField("Search functions", query, { query = it })
-    if (common.isNotEmpty() || showNetwork || showAlerts || showFiles || showConnections || matches("Activity Events Running apps")) {
+    val monitoring = common.filter { it in setOf(Feature.Processes, Feature.History) }
+    val management = common.filterNot { it in setOf(Feature.Processes, Feature.History) }
+    if (monitoring.isNotEmpty() || showNetwork || showAlerts || (query.isNotBlank() && matches("Activity Events Running apps"))) {
         CossPanel(inset = 14.dp) {
+            Text("Monitoring", style = androidx.compose.material3.MaterialTheme.typography.titleSmall, color = Muted)
             if (showAlerts) DirectoryRow("Alerts", onClick = onAlerts)
-            common.forEach { feature ->
-                DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}"), administrationOnly = !administration && feature.requiresAdministration) { onFeature(feature) }
-                if (feature == Feature.Processes && showNetwork)
-                    DirectoryRow("Network & bandwidth", onClick = onBandwidth)
-            }
-            if (showNetwork && Feature.Processes !in common) DirectoryRow("Network & bandwidth", onClick = onBandwidth)
-            if (showFiles) DirectoryRow("Server files", onClick = onFiles)
-            if (showConnections) DirectoryRow("Server connections", onClick = onConnections)
+            monitoring.forEach { feature -> DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}")) { onFeature(feature) } }
+            if (showNetwork) DirectoryRow("Network & bandwidth", onClick = onBandwidth)
             if (query.isNotBlank() && matches("Activity Events Running apps")) DirectoryRow("Activity", onClick = onActivity)
+        }
+    }
+    if (showFiles || showConnections) CossPanel(inset = 14.dp) {
+        Text("Files & connections", style = androidx.compose.material3.MaterialTheme.typography.titleSmall, color = Muted)
+        if (showFiles) DirectoryRow("Server files", onClick = onFiles)
+        if (showConnections) DirectoryRow("Server connections", onClick = onConnections)
+    }
+    if (management.isNotEmpty()) CossPanel(inset = 14.dp) {
+        Text("Server administration", style = androidx.compose.material3.MaterialTheme.typography.titleSmall, color = Muted)
+        management.forEach { feature ->
+            DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}"), administrationOnly = !administration && feature.requiresAdministration) { onFeature(feature) }
         }
     }
     if (extras.isNotEmpty()) {

@@ -70,3 +70,11 @@ sealed interface DataResult<out T> {
     data object PairingUnavailable: DataResult<Nothing>
     data class Failed(val message: String): DataResult<Nothing>
 }
+
+/** Instantaneous rates share the same freshness rules on every screen. */
+data class TransferRates(val download: Double?, val upload: Double?)
+fun Snapshot.currentTransferRates(readingsStale: Boolean = false): TransferRates = when {
+    readingsStale || stale -> TransferRates(null, null)
+    network == null -> TransferRates(downloadBps, uploadBps) // Compatibility with older servers.
+    else -> TransferRates(network.current?.downloadBps, network.current?.uploadBps)
+}

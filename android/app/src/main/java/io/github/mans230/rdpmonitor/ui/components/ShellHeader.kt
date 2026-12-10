@@ -54,16 +54,19 @@ fun serverCaption(status: String, capturedAt: Long?): String =
     onServers: () -> Unit = {}, serverEnabled: Boolean = true, onBack: (() -> Unit)? = null,
     onAccount: (() -> Unit)? = null, accountEnabled: Boolean = true,
     onRefresh: (() -> Unit)? = null, refreshEnabled: Boolean = true) {
-    Row(modifier.fillMaxWidth().testTag("shell-top-bar"), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        onBack?.let { ShellIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Go back", "shell-back", it) }
-        if (name != null) ServerSelector(name, status, caption, Modifier.weight(1f), serverEnabled, onServers)
-        else Box(Modifier.weight(1f))
-        onAccount?.let { ShellIconButton(Icons.Outlined.AccountCircle, "Account", "shell-account", it, accountEnabled) }
-        ShellIconButton(if (LocalDarkAppearance.current) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-            "Toggle theme", "shell-theme", LocalToggleAppearance.current, framed = true)
-        ShellIconButton(Icons.Outlined.Tune, "Appearance", "shell-appearance", appearanceAction(), framed = true)
-        onRefresh?.let { ShellIconButton(Icons.Outlined.Refresh, "Refresh readings", "shell-refresh", it, refreshEnabled) }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val compact = maxWidth < 360.dp
+        Row(Modifier.fillMaxWidth().testTag("shell-top-bar"), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            onBack?.let { ShellIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Go back", "shell-back", it) }
+            if (name != null) ServerSelector(name, status, caption, Modifier.weight(1f), serverEnabled, onServers)
+            else Box(Modifier.weight(1f))
+            onAccount?.let { ShellIconButton(Icons.Outlined.AccountCircle, "Account", "shell-account", it, accountEnabled) }
+            ShellIconButton(if (LocalDarkAppearance.current) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                "Toggle theme", "shell-theme", LocalToggleAppearance.current, framed = true)
+            if (!compact) ShellIconButton(Icons.Outlined.Tune, "Appearance", "shell-appearance", appearanceAction(), framed = true)
+            onRefresh?.let { ShellIconButton(Icons.Outlined.Refresh, "Refresh readings", "shell-refresh", it, refreshEnabled) }
+        }
     }
 }
 
