@@ -35,30 +35,32 @@ import java.util.Locale
 @Composable fun BandwidthScreen(
     traffic: Traffic?, snapshot: Snapshot? = null, onFiles: (() -> Unit)? = null, readingsStale: Boolean = false
 ) {
-    val ink = Signal; val rule = Rule
+    val ink = Accent; val rule = Rule
     PageTitle("Bandwidth", "")
-    LiveNetwork(snapshot, readingsStale)
-    onFiles?.let { CossPanel(inset = 14.dp) { DirectoryRow("Server files", onClick = it) } }
-    if (traffic == null) { Notice("No bandwidth accounting has been received for this server. No usage totals are estimated."); return }
-    if (traffic.days.isEmpty()) { Notice("No accounting records have been collected yet. Usage is unknown."); return }
+    if (traffic == null || traffic.days.isEmpty()) {
+        LiveNetwork(snapshot, readingsStale)
+        onFiles?.let { CossPanel(inset = 14.dp) { DirectoryRow("Server files", onClick = it) } }
+        Notice(if (traffic == null) "No bandwidth accounting has been received for this server. No usage totals are estimated."
+            else "No accounting records have been collected yet. Usage is unknown.")
+        return
+    }
     val chartDays = traffic.days.takeLast(14)
     val chartMaximum = (chartDays.maxOfOrNull { it.totalBytes } ?: 0).coerceAtLeast(1_073_741_824)
-    Section("Recorded usage", if (traffic.cycleStart != null && traffic.cycleEnd != null) "Current billing window" else "Recorded ledger; billing window unavailable") {
-        Text(bytes(traffic.totalBytes), style = ReadingStyle.copy(fontSize = 30.sp))
+    LiquidCard(hero = true) {
+        LiquidLabel(if (traffic.cycleStart != null && traffic.cycleEnd != null) "BILLING-CYCLE USAGE" else "RECORDED USAGE")
+        val total = bytes(traffic.totalBytes).split(' ')
+        Row(verticalAlignment = androidx.compose.ui.Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(total.first(), style = ReadingStyle.copy(fontSize = 46.sp))
+            Text(total.last(), Modifier.padding(bottom = 8.dp), color = Muted, style = MaterialTheme.typography.bodyMedium)
+        }
         traffic.quotaFraction?.let { fraction ->
-            LinearProgressIndicator(progress = { fraction.toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = Signal, trackColor = Rule)
+            LinearProgressIndicator(progress = { fraction.toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = Accent, trackColor = Rule)
             MetricRow("Plan", bytes(traffic.quotaBytes), "${"%.1f".format(java.util.Locale.US, fraction * 100)}% used")
         }
-        MetricRow("Downloaded", bytes(traffic.downloadBytes))
-        MetricRow("Uploaded", bytes(traffic.uploadBytes))
-    }
-    Section("Billing window") {
-        MetricRow("Start", traffic.cycleStart ?: "Unavailable")
-        MetricRow("End (exclusive)", traffic.cycleEnd ?: "Unavailable")
     }
     Section("Daily transfer", "Total download + upload · GiB") {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(bytes(chartMaximum), color = Muted); Text("${chartDays.size} recorded days", color = Muted) }
-        Canvas(Modifier.fillMaxWidth().height(160.dp)) {
+        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
             repeat(3) { i -> drawLine(rule, Offset(0f, size.height * i / 2), Offset(size.width, size.height * i / 2), 1.dp.toPx()) }
             val step = size.width / chartDays.size.coerceAtLeast(1)
             chartDays.forEachIndexed { i, day ->
@@ -71,6 +73,15 @@ import java.util.Locale
     Section("Daily ledger") {
         traffic.days.asReversed().take(7).forEach { MetricRow("Day ${it.label}", bytes(it.totalBytes)) }
     }
+    Section("Billing window") {
+        MetricRow("Start", traffic.cycleStart ?: "Unavailable")
+        MetricRow("End (exclusive)", traffic.cycleEnd ?: "Unavailable")
+    }
+    Section("Transfer totals") {
+        MetricRow("Downloaded", bytes(traffic.downloadBytes)); MetricRow("Uploaded", bytes(traffic.uploadBytes))
+    }
+    LiveNetwork(snapshot, readingsStale)
+    onFiles?.let { CossPanel(inset = 14.dp) { DirectoryRow("Server files", onClick = it) } }
     traffic.scope?.let { Notice(it) }
     Notice("Accounting can contain gaps while the monitor is stopped. An unavailable reading is not a measured zero.")
 }

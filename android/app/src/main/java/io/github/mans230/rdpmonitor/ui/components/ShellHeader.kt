@@ -54,8 +54,7 @@ fun serverCaption(status: String, capturedAt: Long?): String =
     onServers: () -> Unit = {}, serverEnabled: Boolean = true, onBack: (() -> Unit)? = null,
     onAccount: (() -> Unit)? = null, accountEnabled: Boolean = true,
     onRefresh: (() -> Unit)? = null, refreshEnabled: Boolean = true) {
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val compact = maxWidth < 360.dp
+    Box(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().testTag("shell-top-bar"), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             onBack?.let { ShellIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Go back", "shell-back", it) }
@@ -64,7 +63,6 @@ fun serverCaption(status: String, capturedAt: Long?): String =
             onAccount?.let { ShellIconButton(Icons.Outlined.AccountCircle, "Account", "shell-account", it, accountEnabled) }
             ShellIconButton(if (LocalDarkAppearance.current) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
                 "Toggle theme", "shell-theme", LocalToggleAppearance.current, framed = true)
-            if (!compact) ShellIconButton(Icons.Outlined.Tune, "Appearance", "shell-appearance", appearanceAction(), framed = true)
             onRefresh?.let { ShellIconButton(Icons.Outlined.Refresh, "Refresh readings", "shell-refresh", it, refreshEnabled) }
         }
     }
@@ -75,30 +73,26 @@ fun serverCaption(status: String, capturedAt: Long?): String =
     val button: @Composable () -> Unit = {
         MotionIconButton(onClick, modifier = Modifier.size(44.dp).testTag(tag), enabled = enabled) { Icon(icon, label) }
     }
-    if (framed) Surface(shape = RoundedCornerShape(6.dp), color = Tray, border = BorderStroke(1.dp, Rule)) { button() } else button()
+    if (framed) Surface(shape = RoundedCornerShape(50.dp), color = Tray, border = BorderStroke(1.dp, Rule)) { button() } else button()
 }
 
 /** Tapping the selector opens the saved servers; its accessible name carries name and state. */
 @Composable private fun ServerSelector(name: String, status: String, caption: String, modifier: Modifier,
     enabled: Boolean, onClick: () -> Unit) {
-    BoxWithConstraints(modifier) {
-        val compact = maxWidth < 140.dp
-        GlassSurface(Modifier.fillMaxWidth(), radius = 24.dp, blur = 12.dp) {
-            Row(Modifier.fillMaxWidth().testTag("shell-server")
-                .semantics { contentDescription = "Server connections"; stateDescription = "$name · $caption" }
-                .motionClickable(enabled = enabled, onClick = onClick)
-                .heightIn(min = 48.dp).padding(horizontal = if (compact) 6.dp else 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!compact) Icon(CossIcons.Server, null, Modifier.size(17.dp), tint = Signal)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (status == "Connected") Box(Modifier.size(5.dp).background(Color(0xFF249259), RoundedCornerShape(50)))
-                        Text(caption, style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp), color = Muted,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                if (!compact) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(15.dp), tint = Muted)
+    Row(modifier.fillMaxWidth().testTag("shell-server")
+        .semantics { contentDescription = "Server connections"; stateDescription = "$name \u00b7 $caption" }
+        .motionClickable(enabled = enabled, onClick = onClick).heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(name, style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFont, fontSize = 11.sp), color = Muted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(caption, style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp), color = Muted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Surface(shape = RoundedCornerShape(50.dp), color = Tray, border = BorderStroke(1.dp, Rule)) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(5.dp).background(if (status == "Connected") Color(0xFF6FC79A) else Accent, RoundedCornerShape(50)))
+                Text(status, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp))
             }
         }
     }

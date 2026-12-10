@@ -33,7 +33,11 @@ fun bytes(value: Long?): String {
 fun rate(value: Double?) = value?.let { String.format(Locale.US, "%.1f Mbps", it * 8 / 1_000_000) } ?: "—"
 
 @Composable fun Section(title: String, subtitle: String? = null, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Box(modifier) { CossFrame(title, subtitle) { CossPanel(content = content) } }
+    LiquidCard(modifier) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        subtitle?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
+        content()
+    }
 }
 @Composable fun MetricRow(label: String, value: String, detail: String? = null) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -50,7 +54,7 @@ val PageStackGap = 12.dp
 
 @Composable fun PageTitle(title: String, detail: String) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, Modifier.testTag("page-title-$title"), style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 27.sp, letterSpacing = (-.5).sp))
+        Text(title, Modifier.testTag("page-title-$title"), style = MaterialTheme.typography.titleLarge.copy(fontSize = 32.sp, lineHeight = 36.sp, letterSpacing = (-.5).sp))
         if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Muted)
     }
 }
@@ -82,7 +86,7 @@ fun chartAxisLabels(seconds: Int): List<String> =
     label: (Double) -> String = { "${it.toInt()}%" }, wideScale: Boolean = false, timeRangeSeconds: Int? = null) {
     val timeRange = timeRangeSeconds ?: if (day) 86_400 else 1_800
     val visible = remember(points, timeRange) { points.filter { it.secondsAgo in 0..timeRange } }
-    val ink = Signal; val muted = Muted; val rule = Rule
+    val ink = Accent; val muted = Muted; val rule = Rule
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.height(if (cpuOnly) 90.dp else 160.dp).width(if (wideScale) 60.dp else 32.dp),
             verticalArrangement = Arrangement.SpaceBetween) {

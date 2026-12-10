@@ -4,12 +4,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.mans230.rdpmonitor.ui.components.*
 import io.github.mans230.rdpmonitor.ui.theme.*
 
@@ -35,57 +37,69 @@ enum class Feature(val title: String, val summary: String, val capabilities: Lis
 
 @Composable fun MoreScreen(onFeature: (Feature) -> Unit, onConnections: () -> Unit,
     onBandwidth: () -> Unit = {}, onActivity: () -> Unit = {}, onFiles: () -> Unit = {},
-    onAlerts: () -> Unit = {}, administration: Boolean = true) {
+    onAlerts: () -> Unit = {}, administration: Boolean = true, demo: Boolean = false) {
     var query by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
     val account = LocalAppAccount.current
     val appearance = appearanceAction()
-    var advanced by rememberSaveable { mutableStateOf(false) }
-    val primary = listOf(Feature.Processes, Feature.History, Feature.RdpAccess, Feature.Commands, Feature.Settings)
-    val advancedTools = Feature.entries.filterNot { it in primary }
+    val primary = Feature.entries.take(8)
     fun matches(text: String) = text.contains(query.trim(), ignoreCase = true)
-    fun features(rows: List<Feature>) = rows.filter { matches("${it.title} ${it.summary}") }
-    val common = features(primary)
-    val extras = features(advancedTools)
-    val showNetwork = matches("Network bandwidth recorded usage upload download")
-    val showAlerts = matches("Alerts phone notifications mute")
-    val showFiles = matches("Server files upload download transfer")
-    val showConnections = matches("Server connections")
-    PageTitle("Server tools", "")
-    CossField("Search functions", query, { query = it })
-    val monitoring = common.filter { it in setOf(Feature.Processes, Feature.History) }
-    val management = common.filterNot { it in setOf(Feature.Processes, Feature.History) }
-    if (monitoring.isNotEmpty() || showNetwork || showAlerts || (query.isNotBlank() && matches("Activity Events Running apps"))) {
-        CossPanel(inset = 14.dp) {
-            Text("Monitoring", style = androidx.compose.material3.MaterialTheme.typography.titleSmall, color = Muted)
-            if (showAlerts) DirectoryRow("Alerts", onClick = onAlerts)
-            monitoring.forEach { feature -> DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}")) { onFeature(feature) } }
-            if (showNetwork) DirectoryRow("Network & bandwidth", onClick = onBandwidth)
-            if (query.isNotBlank() && matches("Activity Events Running apps")) DirectoryRow("Activity", onClick = onActivity)
+    val shown = primary.filter { matches("${it.title} ${it.summary}") }
+    val extras = Feature.entries.drop(8).filter { matches("${it.title} ${it.summary}") }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        LiquidLabel("EIGHT DESTINATIONS \u00b7 ONE SERVER")
+        MotionIconButton(onClick = { searchOpen = !searchOpen }, modifier = Modifier.size(44.dp)) {
+            Icon(androidx.compose.material.icons.Icons.Outlined.Search, "Search tools")
         }
     }
-    if (showFiles || showConnections) CossPanel(inset = 14.dp) {
-        Text("Files & connections", style = androidx.compose.material3.MaterialTheme.typography.titleSmall, color = Muted)
-        if (showFiles) DirectoryRow("Server files", onClick = onFiles)
-        if (showConnections) DirectoryRow("Server connections", onClick = onConnections)
+    PageTitle("Manage & maintain", "Same feature groups as the bot and web panel")
+    if (searchOpen) CossField("Search functions", query, { query = it })
+    val utilitiesMatch = matches("Server connections") || matches("Server files upload download transfer") ||
+        matches("Alerts phone notifications mute") || matches("Network bandwidth recorded usage") ||
+        matches("Activity Events Running apps") || matches("Account") || matches("Appearance")
+    if (query.isNotBlank() && shown.isEmpty() && extras.isEmpty() && !utilitiesMatch) {
+        Notice("No matching tools.")
+        CossTextButton(onClick = { query = "" }) { Text("Clear search") }
     }
-    if (management.isNotEmpty()) CossPanel(inset = 14.dp) {
-        Text("Server administration", style = androidx.compose.material3.MaterialTheme.typography.titleSmall, color = Muted)
-        management.forEach { feature ->
-            DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}"), administrationOnly = !administration && feature.requiresAdministration) { onFeature(feature) }
-        }
-    }
-    if (extras.isNotEmpty()) {
-        val expanded = advanced || query.isNotBlank()
-        CossPanel(inset = 14.dp) {
-            if (query.isBlank()) CossTextButton(onClick = { advanced = !advanced }) {
-                Text(if (expanded) "Hide advanced tools" else "Advanced tools")
+    if (shown.isNotEmpty()) LiquidCard(inset = 18.dp) {
+        Column {
+            shown.forEachIndexed { index, feature ->
+                if (index > 0) androidx.compose.material3.HorizontalDivider(color = Rule)
+                Row(Modifier.fillMaxWidth().testTag("feature-${feature.name}").motionClickable { onFeature(feature) }
+                    .heightIn(min = 60.dp).padding(vertical = 9.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LiquidLabel("%02d".format(primary.indexOf(feature) + 1), Modifier.width(22.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(feature.title, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+                        Text(feature.summary, style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp), color = Muted)
+                    }
+                    if (!administration && !demo && feature.requiresAdministration) Text("Admin", color = Muted,
+                        style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Open ${feature.title}", Modifier.size(16.dp), tint = Muted)
+                }
             }
+        }
+    }
+    if (matches("Server connections") || matches("Server files upload download transfer")) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (matches("Server connections")) CossOutlinedButton(onClick = onConnections, modifier = Modifier.weight(1f)) { Text("Server connections") }
+            if (matches("Server files upload download transfer")) CossOutlinedButton(onClick = onFiles, modifier = Modifier.weight(1f)) { Text("Server files") }
+        }
+    }
+    CossPanel(inset = 16.dp) {
+        if (matches("Alerts phone notifications mute")) DirectoryRow("Alerts", onClick = onAlerts)
+        if (matches("Network bandwidth recorded usage")) DirectoryRow("Network & bandwidth", onClick = onBandwidth)
+        if (matches("Activity Events Running apps")) DirectoryRow("Activity", onClick = onActivity)
+        if (extras.isNotEmpty()) {
+            val expanded = advanced || query.isNotBlank()
+            if (query.isBlank()) CossTextButton(onClick = { advanced = !advanced }) { Text(if (expanded) "Hide advanced tools" else "Advanced tools") }
             if (expanded) extras.forEach { feature ->
                 DirectoryRow(feature.title, Modifier.testTag("feature-${feature.name}"), administrationOnly = !administration && feature.requiresAdministration) { onFeature(feature) }
             }
         }
-    }
-    if (matches("Account") || matches("Appearance")) CossPanel(inset = 14.dp) {
         if (matches("Account")) DirectoryRow("Account", onClick = account ?: onConnections)
         if (matches("Appearance")) DirectoryRow("Appearance", onClick = appearance)
     }

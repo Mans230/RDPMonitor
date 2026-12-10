@@ -40,8 +40,12 @@ class AppJourneyTest {
         ui.waitForIdle()
     }
     private fun dock(label: String) {
+        if (label in setOf("Protection", "Backups")) {
+            dock("Manage"); workspace(label); ui.onNodeWithText(label).performClick(); return
+        }
+        val tab = if (label == "More") "Manage" else label
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
-        ui.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(hasTestTag("section-navigation"))).performClick()
+        ui.onNode(hasText(tab) and hasClickAction() and hasAnyAncestor(hasTestTag("section-navigation"))).performClick()
     }
     private fun screenshot(name: String) {
         ui.waitForIdle()
@@ -78,7 +82,7 @@ class AppJourneyTest {
         dock("Backups")
         ui.onNodeWithTag("app-content").performScrollToIndex(0)
         dock("Protection"); dock("Overview"); dock("More"); dock("Overview")
-        ui.onNodeWithTag("page-title-Server overview").assertIsDisplayed()
+        ui.onNodeWithTag("page-title-Overview").assertIsDisplayed()
         val content = ui.onNodeWithTag("app-content").fetchSemanticsNode().boundsInRoot
         val navigation = ui.onNodeWithTag("section-navigation").fetchSemanticsNode().boundsInRoot
         check(content.bottom <= navigation.top + 1f)
@@ -88,13 +92,13 @@ class AppJourneyTest {
         preview()
         ui.onNodeWithContentDescription("Server connections").performClick()
         ui.onNodeWithContentDescription("Go back").assertIsDisplayed().performClick()
-        ui.onNodeWithText("Server overview").assertExists()
+        ui.onNodeWithTag("page-title-Overview").assertExists()
         ui.runOnIdle { check(model.state.value.demo); check(!model.state.value.connectionScreen) }
         screenshot("390-overview")
     }
     @Test fun defaultHeadingsHaveVisibleInkOnTransparentDarkSurfaces() {
         preview()
-        val bounds = ui.onNodeWithTag("page-title-Server overview").fetchSemanticsNode().boundsInRoot
+        val bounds = ui.onNodeWithTag("page-title-Overview").fetchSemanticsNode().boundsInRoot
         lateinit var bitmap: Bitmap
         ui.runOnIdle { val view = ui.activity.window.decorView; bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888); view.draw(Canvas(bitmap)) }
         var readable = 0
@@ -154,13 +158,13 @@ class AppJourneyTest {
                     ui.onNodeWithTag("app-content").performScrollToIndex(0)
                     screenshot("$width-contextual-more-$theme")
                 }
-                if (feature !in setOf(Feature.Processes, Feature.RdpAccess, Feature.Commands, Feature.Settings)) {
+                if (feature !in setOf(Feature.Protection, Feature.Backups, Feature.RdpAccess, Feature.Cloud, Feature.Commands, Feature.Updates, Feature.Access, Feature.Settings)) {
                     workspace("Advanced tools")
                     ui.onNodeWithText("Advanced tools").performClick()
                 }
                 ui.onNodeWithTag("app-content").performScrollToNode(hasTestTag("feature-${feature.name}"))
                 ui.onNodeWithTag("feature-${feature.name}").performClick()
-                ui.onNodeWithTag("page-title-Server overview").assertDoesNotExist()
+                ui.onNodeWithTag("page-title-Overview").assertDoesNotExist()
                 ui.onNodeWithTag("page-title-${feature.title}").assertIsDisplayed()
                 ui.onNodeWithTag("page-title-${feature.title}").assertIsDisplayed()
                 alignWorkspace(ui.onNodeWithTag("page-title-${feature.title}"))
@@ -168,7 +172,7 @@ class AppJourneyTest {
                 screenshot(if (theme == "dark") "$width-section-${feature.name}" else "$width-light-section-${feature.name}")
                 ui.runOnIdle { check(model.state.value.snapshot != null); check(!model.state.value.connectionScreen) }
                 ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
-                ui.onNodeWithText("Server tools").assertIsDisplayed()
+                ui.onNodeWithText("Manage & maintain").assertIsDisplayed()
             }
         }
         dock("Overview"); ui.onNodeWithTag("app-content").performScrollToIndex(0)
@@ -188,20 +192,20 @@ class AppJourneyTest {
         ui.onNodeWithText("Server functions").assertDoesNotExist()
         dock("Backups")
         ui.onNodeWithTag("page-title-Backups").assertIsDisplayed()
-        ui.onNodeWithTag("page-title-Server overview").assertDoesNotExist()
+        ui.onNodeWithTag("page-title-Overview").assertDoesNotExist()
         workspace("Back up selected folders")
         dock("Protection")
         ui.onNodeWithTag("page-title-Protection").assertIsDisplayed()
         ui.onNodeWithTag("page-title-Backups").assertDoesNotExist()
         dock("More")
-        ui.onNodeWithText("Server tools").assertIsDisplayed()
+        ui.onNodeWithText("Manage & maintain").assertIsDisplayed()
         workspace("Network & bandwidth")
         ui.onNodeWithText("Network & bandwidth").performClick()
         ui.onNodeWithTag("page-title-Bandwidth").assertIsDisplayed()
-        ui.onNodeWithTag("page-title-Server overview").assertDoesNotExist()
+        ui.onNodeWithTag("page-title-Overview").assertDoesNotExist()
         screenshot("390-bandwidth-page")
         dock("Overview")
-        ui.onNodeWithTag("page-title-Server overview").assertIsDisplayed()
+        ui.onNodeWithTag("page-title-Overview").assertIsDisplayed()
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
     }
 

@@ -80,19 +80,22 @@ internal fun serverFormError(name: String, address: String): String? = when {
         }
     }
     Box(modifier) {
-        OnboardingScaffold(onBack = { if (available) { if (state.snapshot != null) model.closeConnections() else back() } }, actions = {
-            if (state.profiles.isNotEmpty() && servers != null) MotionIconButton(onClick = servers, enabled = available, modifier = Modifier.size(44.dp)) { Icon(Icons.Outlined.Dns, "Saved servers", Modifier.size(18.dp)) }
+        OnboardingScaffold(headerTitle = "PAIRING", onBack = { if (available) { if (state.snapshot != null) model.closeConnections() else back() } }, actions = {
+            Surface(shape = RoundedCornerShape(50.dp), color = Tray, border = androidx.compose.foundation.BorderStroke(1.dp, Rule)) {
+                Text(if (state.connected) "Connected" else "Not connected", Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = Muted)
+            }
         }, footer = {
             when {
                 state.pairingUrl != null -> OnboardingPrimary("Continue in browser", { openBrowser(state.pairingUrl) }, available)
                 state.shortPairingCode != null -> OnboardingPrimary("Cancel pairing", model::cancelConnectionApproval, available)
-                else -> OnboardingPrimary(if (state.requestedScope == "administration") "Request administration" else "Get pairing code", { submit(connect) }, available)
+                else -> OnboardingPrimary(if (state.requestedScope == "administration") "Request administration" else "Check private connection", { submit(connect) }, available)
             }
         }) {
             OnboardingBody(scrollState = formScroll) {
                 Spacer(Modifier.height(31.dp))
-                OnboardingMark(small = true); Spacer(Modifier.height(22.dp))
-                OnboardingHeadline(if (state.requestedScope == "administration") "Approve server tools." else "Add your server.", server = true)
+                LiquidBrand(); Spacer(Modifier.height(22.dp))
+                OnboardingHeadline(if (state.requestedScope == "administration") "Approve server tools." else "Connect your server", server = true)
                 Spacer(Modifier.height(20.dp))
                 if (state.requestedScope == "administration") {
                     Text("Approve administration with the Windows owner passkey. Google sign-in does not grant server permissions.", color = Muted)
@@ -107,19 +110,25 @@ internal fun serverFormError(name: String, address: String): String? = when {
                     }, enabled = available) { Text("Paste pairing link") }
                     Spacer(Modifier.height(12.dp))
                 }
-                BoxWithConstraints {
-                val panelInset = if (maxWidth < 310.dp) 17.dp else 20.dp
-                Surface(color = androidx.compose.ui.graphics.lerp(Ground, Tray, .72f), shape = RoundedCornerShape(16.dp)) {
-                    Column(Modifier.padding(4.dp)) {
-                        CossPanel(inset = panelInset) {
-                            Column(verticalArrangement = Arrangement.spacedBy(25.dp)) {
-                                CossField("Server name", name, { name = it; error = null; model.clearMessage() }, placeholder = "Optional", labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = labelSize), enabled = available && !awaitingApproval)
-                                CossField("Server address", address, { address = it; error = null; model.clearMessage() }, placeholder = "https://server.example.net", labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = labelSize),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), enabled = available && !awaitingApproval)
-                            }
-                        }
+                CossPanel(inset = 16.dp) {
+                    LiquidLabel("ACCESS REQUESTED")
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiquidScopeChoice("Administration", "Manage settings and operations after owner confirmation.",
+                            state.requestedScope == "administration", available && !awaitingApproval,
+                            { model.chooseScope("administration") }, Modifier.weight(1f).fillMaxHeight())
+                        LiquidScopeChoice("Monitoring", "Read readings without management rights.",
+                            state.requestedScope == "monitoring:read", available && !awaitingApproval,
+                            { model.chooseScope("monitoring:read") }, Modifier.weight(1f).fillMaxHeight())
                     }
+                    CossField("Server name", name, { name = it; error = null; model.clearMessage() }, placeholder = "Optional",
+                        labelStyle = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFont, fontSize = 12.sp), enabled = available && !awaitingApproval)
+                    CossField("Server address", address, { address = it; error = null; model.clearMessage() }, placeholder = "https://server.example.net",
+                        labelStyle = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFont, fontSize = 12.sp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), enabled = available && !awaitingApproval)
                 }
+                if (state.profiles.isNotEmpty() && servers != null && !awaitingApproval) {
+                    Spacer(Modifier.height(12.dp))
+                    CossTextButton(onClick = servers, enabled = available) { Text("Saved servers") }
                 }
                 (error ?: state.message)?.let { Spacer(Modifier.height(18.dp)); Text(it, style = MaterialTheme.typography.bodyMedium) }
                 if (state.actionBusy) { Spacer(Modifier.height(12.dp)); Text("Finish the current server operation first.", color = Muted) }

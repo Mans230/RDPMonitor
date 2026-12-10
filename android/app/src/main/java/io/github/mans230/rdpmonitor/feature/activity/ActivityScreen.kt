@@ -25,10 +25,12 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                 if (incidents.isEmpty()) Text("No recorded activity was returned for this server.", color = Muted)
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) { itemsIndexed(incidents) { i, incident ->
                     if (i > 0) HorizontalDivider(color = Rule)
-                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(incident.title, color = if (incident.needsAttention) Warning else MaterialTheme.colorScheme.onSurface)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text(incident.age, Modifier.width(42.dp), color = Muted, style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFont))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(incident.title, color = if (incident.needsAttention) Warning else Signal, style = MaterialTheme.typography.titleMedium)
                             Text(incident.detail, color = Muted, style = MaterialTheme.typography.bodyMedium)
-                        Text(incident.age, color = Muted, style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 } }
             }

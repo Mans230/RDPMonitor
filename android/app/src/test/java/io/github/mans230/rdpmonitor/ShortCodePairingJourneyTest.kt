@@ -59,7 +59,7 @@ class ShortCodePairingJourneyTest {
         ui.onNodeWithText("Get started").performClick()
         ui.onNodeWithText("Continue with Google").assertDoesNotExist()
         ui.onNodeWithContentDescription("Server address").performScrollTo().performTextInput("https://panel.example.test:8443")
-        ui.onNodeWithText("Get pairing code").performClick()
+        ui.onNodeWithText("Check private connection").performClick()
         ui.waitUntil(5_000) { ui.onAllNodesWithText("C0DE-1234").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(1, started.get())
         assertFalse(model.state.value.connected)

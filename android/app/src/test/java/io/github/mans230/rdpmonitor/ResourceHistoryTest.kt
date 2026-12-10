@@ -27,8 +27,8 @@ import org.robolectric.annotation.GraphicsMode
 /** Live windows read the server's two-second sampler; only the 30 minute window is recorded. */
 class ResourceHistoryWindowTest {
     @Test fun windowsAreCompactAndOnlyShortOnesAreLive() {
-        assertEquals(listOf(30, 60, 300, 1_800), resourceHistoryWindows)
-        assertEquals(listOf("30 s", "1 min", "5 min", "30 min"), resourceHistoryWindows.map(::resourceWindowLabel))
+        assertEquals(listOf(30, 60, 300, 1_800, 86_400), resourceHistoryWindows)
+        assertEquals(listOf("30 s", "1 min", "5 min", "30 min", "24 hr"), resourceHistoryWindows.map(::resourceWindowLabel))
         assertEquals(listOf(30, 60, 300), resourceHistoryWindows.filter(::resourceWindowIsLive))
     }
 
