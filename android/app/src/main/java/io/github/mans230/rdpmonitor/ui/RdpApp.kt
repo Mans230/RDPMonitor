@@ -156,7 +156,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                             CossOutlinedButton(onClick = connections) { Text("Server connections") }
                         } else when (selected) {
                             Feature.Processes -> if (state.demo) ActivityScreen(snapshot, emptyList(), processesOnly = true) else LiveActivity(state, model, processesOnly = true)
-                            Feature.History -> ResourceHistory(snapshot)
+                            Feature.History -> ResourceHistory(snapshot, state.readingsStale || state.snapshotFromCache || (!state.connected && !state.demo))
                             null -> when (state.destination) {
                                 Destination.Overview -> OverviewScreen(snapshot, state,
                                     onBandwidth = { model.destination(Destination.Bandwidth) },

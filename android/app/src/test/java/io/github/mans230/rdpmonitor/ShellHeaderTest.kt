@@ -67,9 +67,11 @@ class ShellHeaderTest {
         } } } }
         ui.onNodeWithContentDescription("Server connections").assertIsDisplayed().performClick()
         ui.runOnIdle { assertEquals(1, served) }
-        val tops = listOf("shell-back", "shell-server", "shell-theme", "shell-appearance", "shell-refresh").map { bounds(it).top }
+        ui.onNodeWithTag("shell-appearance").assertDoesNotExist()
+        check(bounds("shell-server").width >= 100f) { "Secondary controls crowded out the server selector" }
+        val tops = listOf("shell-back", "shell-server", "shell-theme", "shell-refresh").map { bounds(it).top }
         check(tops.max() - tops.min() <= 6f) { "Header controls wrapped instead of staying in one row: $tops" }
-        listOf("shell-back", "shell-server", "shell-theme", "shell-appearance", "shell-refresh").forEach { tag ->
+        listOf("shell-back", "shell-server", "shell-theme", "shell-refresh").forEach { tag ->
             val area = bounds(tag)
             check(area.height >= 44f && area.width >= 44f) { "$tag is below the 44dp touch area: $area" }
         }

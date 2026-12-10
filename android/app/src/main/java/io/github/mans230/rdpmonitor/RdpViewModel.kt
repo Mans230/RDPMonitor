@@ -34,6 +34,16 @@ data class AppState(val profiles: List<ServerProfile> = emptyList(), val selecte
     val snapshotFromCache: Boolean = false, val pairingExpiresAt: Long = 0, val shortPairingCode: String? = null,
     val connectPending: Boolean = false)
 
+/** Reapproval of this server keeps its current grant; switching servers never keeps observations. */
+internal fun AppState.startingConnection(profile: ServerProfile, saved: List<ServerProfile>, reapproval: Boolean): AppState {
+    val keep = reapproval && connected && !demo && selected?.id == profile.id && selected.origin == profile.origin
+    return copy(profiles = saved, selected = profile, snapshot = if (keep) snapshot else null,
+        demo = false, connected = keep, administration = keep && administration, busy = true, message = null,
+        documents = emptyMap(), documentErrors = emptyMap(), actionResult = null, review = null,
+        diagnostics = emptySet(), documentLoading = false, operationVisible = false, editingTool = null,
+        formValues = emptyMap(), snapshotFromCache = false, readingsStale = keep && readingsStale)
+}
+
 /** A disconnected transport must retain no observations or selections from its former server. */
 internal fun AppState.disconnected(message: String? = null) = AppState(profiles = profiles, message = message)
 internal fun savedConnectionScope(profile: ServerProfile, session: AppSession?, now: Long): String =
@@ -214,9 +224,13 @@ class RdpViewModel internal constructor(application: Application, private val ap
         return true
     }
     fun connectScreen() { cancelPolling(); documentJob?.cancel(); documentGeneration++; _state.update { it.copy(connectionScreen = true, connectPending = false, message = null, documents = emptyMap(), documentErrors = emptyMap(), review = null, actionResult = null, operationVisible = false, editingTool = null, formValues = emptyMap(), documentLoading = false) } }
-    fun closeConnections() { clearShortCodePairing(); _state.update { it.copy(connectionScreen = false) }; foreground(foreground) }
+    fun closeConnections() { cancelPairing(); _state.update { it.copy(connectionScreen = false) }; foreground(foreground) }
     fun destination(value: Destination) { _state.update { it.copy(destination = value, editingTool = null, formValues = emptyMap()) } }
     fun chooseScope(scope: String) { if (scope !in setOf("monitoring:read", "administration")) return; cancelPairing(); _state.update { it.copy(requestedScope = scope) } }
+    fun cancelConnectionApproval() {
+        cancelPairing()
+        if (_state.value.connected && _state.value.snapshot != null) closeConnections()
+    }
     fun cancelPairing() {
         clearShortCodePairing()
         store.pending(null); store.pendingUrl(null)
@@ -297,11 +311,9 @@ class RdpViewModel internal constructor(application: Application, private val ap
         documentJob?.cancel(); documentGeneration++
         diagnosticJobs.values.forEach { it.cancel() }; diagnosticJobs.clear()
         viewModelScope.launch {
-            _state.update { it.copy(profiles = store.profiles(), selected = profile, snapshot = null, demo = false, connected = false, busy = true, message = null,
-                documents = emptyMap(), documentErrors = emptyMap(), actionResult = null, review = null, diagnostics = emptySet(), documentLoading = false,
-                operationVisible = false, editingTool = null, formValues = emptyMap(), snapshotFromCache = false, readingsStale = false) }
+            _state.update { it.startingConnection(profile, store.profiles(), forcePair) }
             // A still-valid saved session must show its last reading immediately, never as live data.
-            if (store.session(profile.id)?.let { it.profileId == profile.id && it.origin == profile.origin &&
+            if (!_state.value.connected && store.session(profile.id)?.let { it.profileId == profile.id && it.origin == profile.origin &&
                     it.expiresAt > System.currentTimeMillis() } == true) hydrateCache(profile)
             try {
                 when (val health = api.health(profile)) {
@@ -332,7 +344,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
                     is DataResult.Failed -> _state.update { it.copy(message = health.message) }
                     else -> _state.update { it.copy(message = "Sign-in is required.") }
                 }
-            } finally { _state.update { it.copy(busy = false, connectionScreen = !it.connected && it.snapshot == null, connectPending = !it.connected && it.snapshot == null) }; foreground(foreground) }
+            } finally { _state.update { it.copy(busy = false, connectionScreen = it.pairingUrl != null || it.shortPairingCode != null || (!it.connected && it.snapshot == null), connectPending = !it.connected && it.snapshot == null) }; foreground(foreground) }
         }
     }
 
@@ -440,7 +452,7 @@ class RdpViewModel internal constructor(application: Application, private val ap
         val profile = store.profiles().firstOrNull { it.id == parsed.pending.profileId && it.origin == parsed.pending.origin }
             ?: run { _state.update { it.copy(message = "The server profile changed. Start sign-in again.") }; return }
         viewModelScope.launch {
-            _state.update { it.copy(busy = true, selected = profile, demo = false, snapshot = null, connected = false, pairingCode = null, pairingUrl = null) }
+            _state.update { it.startingConnection(profile, store.profiles(), reapproval = true).copy(pairingCode = null, pairingUrl = null) }
             try {
                 if (parsed.pending.scope == "monitoring:read" && hasActiveAdministration(profile)) {
                     refresh(profile)

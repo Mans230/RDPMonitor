@@ -33,18 +33,14 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
         val narrow = maxWidth < 350.dp
         Column(Modifier.widthIn(max = 410.dp).fillMaxSize().padding(horizontal = if (narrow) 20.dp else 24.dp, vertical = 24.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Icon(CossIcons.Server, null, Modifier.size(21.dp))
+                if (onBack != null) MotionIconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Go back", Modifier.size(18.dp))
+                } else Icon(CossIcons.Server, null, Modifier.size(21.dp))
                 Text("RDPMonitor", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = if (narrow) 14.sp else 15.sp, letterSpacing = (-.4).sp))
                 actions()
                 val toggle = LocalToggleAppearance.current; val dark = LocalDarkAppearance.current
                 MotionIconButton(onClick = toggle, modifier = Modifier.size(44.dp).offset(x = 7.dp)) {
                     Icon(if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, "Toggle appearance", Modifier.size(18.dp))
-                }
-            }
-            if (onBack != null) {
-                Spacer(Modifier.height(30.dp))
-                MotionIconButton(onClick = onBack, modifier = Modifier.size(44.dp).offset(x = (-8).dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Go back", Modifier.size(18.dp))
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), content = content)
@@ -96,11 +92,10 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
     }
 }
 
-@Composable fun GoogleSignInPage(onBack: () -> Unit, onSignIn: () -> Unit, enabled: Boolean, error: String?) {
+@Composable fun GoogleSignInPage(onBack: () -> Unit, onSignIn: () -> Unit, enabled: Boolean, error: String?,
+                                 onLocal: (() -> Unit)? = null) {
     OnboardingScaffold(onBack, footer = {
-        Box(Modifier.fillMaxWidth().height(24.dp).padding(bottom = 8.dp), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.VerifiedUser, null, Modifier.size(16.dp), tint = Muted)
-        }
+        onLocal?.let { CossTextButton(onClick = it, modifier = Modifier.fillMaxWidth()) { Text("Continue without Google") } }
     }) {
         OnboardingBody(bottomInset = 65, centered = true) {
             Column(Modifier.padding(horizontal = 4.dp)) {

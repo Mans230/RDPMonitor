@@ -19,8 +19,8 @@ android {
         applicationId = "io.github.mans230.rdpmonitor"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(19)
-        versionName = providers.gradleProperty("versionName").getOrElse("0.12.2")
+        versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(20)
+        versionName = providers.gradleProperty("versionName").getOrElse("0.12.3")
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"" + providers.gradleProperty("googleWebClientId").getOrElse("").replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

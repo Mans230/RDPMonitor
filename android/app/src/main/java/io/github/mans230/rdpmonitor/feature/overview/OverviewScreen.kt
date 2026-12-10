@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import io.github.mans230.rdpmonitor.AppState
 import io.github.mans230.rdpmonitor.core.model.Snapshot
+import io.github.mans230.rdpmonitor.core.model.currentTransferRates
 import io.github.mans230.rdpmonitor.data.DemoDocuments
 import io.github.mans230.rdpmonitor.feature.more.backupDetails
 import io.github.mans230.rdpmonitor.feature.more.DirectoryRow
@@ -50,7 +51,7 @@ import kotlinx.serialization.json.*
 
     CossPanel(inset = 14.dp) {
         DirectoryRow("Network & bandwidth", onClick = onBandwidth)
-        LiveTransferRates(snapshot)
+        LiveTransferRates(snapshot, state.readingsStale || state.snapshotFromCache || (!state.connected && !state.demo))
     }
 
     CossPanel(inset = 14.dp) {
@@ -81,9 +82,10 @@ import kotlinx.serialization.json.*
 
 private data class OverviewReading(val label: String, val value: String, val note: String?)
 
-@Composable internal fun LiveTransferRates(snapshot: Snapshot) {
-    MetricRow("Download", rate(snapshot.downloadBps))
-    MetricRow("Upload", rate(snapshot.uploadBps))
+@Composable internal fun LiveTransferRates(snapshot: Snapshot, readingsStale: Boolean = false) {
+    val rates = snapshot.currentTransferRates(readingsStale)
+    MetricRow("Download", rate(rates.download))
+    MetricRow("Upload", rate(rates.upload))
 }
 
 /** Windows the history page offers; the first three read live two-second samples. */
@@ -94,7 +96,7 @@ internal fun resourceWindowIsLive(seconds: Int) = seconds <= 300
 
 internal fun resourceWindowLabel(seconds: Int) = if (seconds < 60) "$seconds s" else if (seconds < 3_600) "${seconds / 60} min" else "${seconds / 3_600} hr"
 
-@Composable fun ResourceHistory(snapshot: Snapshot) {
+@Composable fun ResourceHistory(snapshot: Snapshot, readingsStale: Boolean = false) {
     var window by rememberSaveable { mutableIntStateOf(resourceHistoryWindows.lastIndex) }
     val seconds = resourceHistoryWindows[window]
     val live = resourceWindowIsLive(seconds)
@@ -111,7 +113,7 @@ internal fun resourceWindowLabel(seconds: Int) = if (seconds < 60) "$seconds s" 
         if (points.isEmpty()) Text(empty, color = Muted) else ResourceChart(points, timeRangeSeconds = seconds)
     }
     Section("Network & storage") {
-        MetricRow("Download", rate(snapshot.downloadBps)); MetricRow("Upload", rate(snapshot.uploadBps))
+        LiveTransferRates(snapshot, readingsStale)
         snapshot.disks.forEach { MetricRow("Disk ${it.name}", percent(it.usedPercent), "${bytes(it.freeBytes)} free") }
     }
 }

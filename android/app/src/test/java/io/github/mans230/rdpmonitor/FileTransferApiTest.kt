@@ -173,10 +173,9 @@ class FileTransferApiTest {
     }
 
     @Test fun aRefusedGrantIsToldApartByItsOwnScope() = runBlocking {
-        assertEquals(DataResult.Failed("This monitoring connection does not have permission for that file operation."
-            + " Approve administration access on Windows to use file transfers."),
+        assertEquals(DataResult.Failed("This monitoring connection cannot perform that file operation. The Windows owner can allow monitoring downloads; uploads require administration approval."),
             filesClient(403, scope = "monitoring:read").limits())
-        assertEquals(DataResult.Failed("This server did not allow that file operation for this connection."),
+        assertEquals(DataResult.Failed("The Windows server refused file access for this connection. Check its file-transfer permissions, or sign in again."),
             filesClient(403).limits())
     }
 

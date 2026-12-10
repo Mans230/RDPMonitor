@@ -124,7 +124,13 @@ internal fun visibleEntryPage(page: EntryPage, hasAccount: Boolean, fixture: Boo
                     error = message,
                 )
                 EntryPage.SignIn -> GoogleSignInPage({ model.dismissInvitation(); page = EntryPage.Welcome; message = null }, ::authenticate,
-                    !signingIn && BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank(), message ?: if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) "Sign-in is unavailable in this build." else null)
+                    !signingIn && BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank(), message ?: if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) "Sign-in is unavailable in this build." else null,
+                    onLocal = {
+                        if (!signingIn && !state.busy && !state.actionBusy) {
+                            val firstUse = owner == null
+                            if (selectLocalOwner()) openWorkspace(firstUse)
+                        }
+                    })
                 EntryPage.Servers, EntryPage.Account -> {
                     val content: @Composable () -> Unit = {
                         if (page == EntryPage.Account) AccountContent(profile?.name.orEmpty(), profile?.email.orEmpty(), local = profile == null,

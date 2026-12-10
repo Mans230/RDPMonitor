@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import io.github.mans230.rdpmonitor.core.model.NetworkInterval
 import io.github.mans230.rdpmonitor.core.model.NetworkStatus
 import io.github.mans230.rdpmonitor.core.model.Snapshot
+import io.github.mans230.rdpmonitor.core.model.currentTransferRates
 import io.github.mans230.rdpmonitor.core.model.Traffic
 import io.github.mans230.rdpmonitor.feature.more.DirectoryRow
 import io.github.mans230.rdpmonitor.ui.components.*
@@ -80,13 +81,13 @@ private val networkWindowLabels = listOf("30 s", "1 min", "5 min")
 @Composable private fun LiveNetwork(snapshot: Snapshot?, readingsStale: Boolean) {
     val telemetry = snapshot?.network
     val current = telemetry?.current?.takeUnless { readingsStale }
-    val legacy = snapshot?.takeIf { telemetry == null && !readingsStale }
+    val rates = snapshot?.currentTransferRates(readingsStale)
     val clock = remember { DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault()) }
     Section("Live network", "Whole-host adapter traffic") {
-        MetricRow("Download", networkRate(current?.downloadBps ?: legacy?.downloadBps))
-        MetricRow("Upload", networkRate(current?.uploadBps ?: legacy?.uploadBps))
+        MetricRow("Download", networkRate(rates?.download))
+        MetricRow("Upload", networkRate(rates?.upload))
         val status = when {
-            readingsStale -> "Connection interrupted. Showing last recorded history."
+            readingsStale || snapshot?.stale == true -> "Current rates unavailable. Showing last recorded history."
             snapshot == null -> "Waiting for a server sample."
             telemetry == null -> "This server does not report live network history."
             current != null -> "${durationLabel(current.seconds)} interval ending at ${clock.format(Instant.ofEpochMilli(current.endAt))}"

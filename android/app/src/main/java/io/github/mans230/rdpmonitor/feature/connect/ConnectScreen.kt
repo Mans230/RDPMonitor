@@ -85,14 +85,19 @@ internal fun serverFormError(name: String, address: String): String? = when {
         }, footer = {
             when {
                 state.pairingUrl != null -> OnboardingPrimary("Continue in browser", { openBrowser(state.pairingUrl) }, available)
-                state.shortPairingCode != null -> OnboardingPrimary("Cancel pairing", model::cancelPairing, available)
-                else -> OnboardingPrimary(if (state.requestedScope == "administration") "Connect server" else "Get pairing code", { submit(connect) }, available)
+                state.shortPairingCode != null -> OnboardingPrimary("Cancel pairing", model::cancelConnectionApproval, available)
+                else -> OnboardingPrimary(if (state.requestedScope == "administration") "Request administration" else "Get pairing code", { submit(connect) }, available)
             }
         }) {
             OnboardingBody(scrollState = formScroll) {
                 Spacer(Modifier.height(31.dp))
                 OnboardingMark(small = true); Spacer(Modifier.height(22.dp))
-                OnboardingHeadline("Add your server.", server = true); Spacer(Modifier.height(32.dp))
+                OnboardingHeadline(if (state.requestedScope == "administration") "Approve server tools." else "Add your server.", server = true)
+                Spacer(Modifier.height(20.dp))
+                if (state.requestedScope == "administration") {
+                    Text("Approve administration with the Windows owner passkey. Google sign-in does not grant server permissions.", color = Muted)
+                    Spacer(Modifier.height(12.dp))
+                }
                 if (!awaitingApproval && state.requestedScope != "administration") {
                     Text("Enter the private HTTPS address shown in Pair Phone on Windows, or use its one-time link.", color = Muted)
                     CossTextButton(onClick = {
@@ -131,7 +136,7 @@ internal fun serverFormError(name: String, address: String): String? = when {
                         Text(state.pairingCode.orEmpty(), Modifier.bringIntoViewRequester(approvalView), style = ReadingStyle.copy(fontSize = 20.sp))
                         Text("Match this code in the browser, then approve.", color = Muted)
                         CossTextButton(onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Pairing code", state.pairingCode.orEmpty())) }) { Text("Copy code") }
-                        CossTextButton(onClick = model::cancelPairing) { Text("Cancel pairing") }
+                        CossTextButton(onClick = model::cancelConnectionApproval) { Text("Cancel pairing") }
                     } }
                 }
                 if (state.shortPairingCode != null || (!awaitingApproval && state.message != null && state.selected != null)) {
