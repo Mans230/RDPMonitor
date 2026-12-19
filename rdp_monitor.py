@@ -3039,11 +3039,18 @@ def api_rdp_allow_add(ip):
     ips = [str(i) for i in (config.get("rdp_allowed_ips") or [])]
     if ip in ips:
         return True, "already in the list"
-    ips.append(ip)
-    config["rdp_allowed_ips"] = ips
-    save_config()
+    updated = ips + [ip]
     if config.get("rdp_allow_active") or lockdown_active():
-        apply_rdp_allow(lockdown_ips() if lockdown_active() else ips)
+        # Persist the list only after the firewall accepts it. Saving first would
+        # leave the panel reporting an address as allowed while the old rules
+        # (without it) are still the ones in force.
+        target = list(lockdown_ips()) if lockdown_active() else list(updated)
+        if ip not in target:
+            target.append(ip)
+        if not apply_rdp_allow(target):
+            return False, _allow_fail_info or "failed to apply the restriction"
+    config["rdp_allowed_ips"] = updated
+    save_config()
     audit_record("Panel: allow-list add " + ip)
     return True, "added " + ip
 
@@ -3053,13 +3060,20 @@ def api_rdp_allow_remove(ip):
     ips = [str(i) for i in (config.get("rdp_allowed_ips") or [])]
     if ip not in ips:
         return False, "not in the list"
-    ips.remove(ip)
-    config["rdp_allowed_ips"] = ips
+    updated = [i for i in ips if i != ip]
+    if config.get("rdp_allow_active") or lockdown_active():
+        # An empty list means "no restriction" to apply_rdp_allow, so removing
+        # the last address would silently open RDP while the panel still reports
+        # restrictions. Require the explicit clear flow instead.
+        target = [i for i in (lockdown_ips() if lockdown_active() else updated)
+                  if i != ip]
+        if not target:
+            return False, ("cannot remove the last allowed address while RDP is restricted; "
+                           "clear the allow-list to open RDP to any IP")
+        if not apply_rdp_allow(target):
+            return False, _allow_fail_info or "failed to apply the restriction"
+    config["rdp_allowed_ips"] = updated
     save_config()
-    if lockdown_active():
-        apply_rdp_allow(lockdown_ips())
-    elif config.get("rdp_allow_active"):
-        apply_rdp_allow(ips)
     audit_record("Panel: allow-list remove " + ip)
     return True, "removed " + ip
 
@@ -3512,6 +3526,8 @@ def _dispatch_panel(action, args):
         res = change_rdp_port(port)
         if res.get("busy"):
             return False, "port %d is busy; nothing changed" % port
+        if res.get("error"):
+            return False, res["error"]
         if not res.get("reg"):
             return False, "registry change failed; nothing changed"
         if not res.get("listen"):
@@ -7301,7 +7317,7 @@ def change_rdp_port(new_port):
     - That is, failure = Automatic rollback of old port (He could have blocked all the outlets for you)"""
     old_port = int(config.get("rdp_port", 3389))
     res = {"reg": False, "fw": False, "old": None, "svc": None,
-           "listen": False, "allow": None, "busy": False}
+           "listen": False, "allow": None, "busy": False, "error": ""}
 
     reg_path = ("'HKLM:\\System\\CurrentControlSet\\Control\\Terminal "
                 "Server\\WinStations\\RDP-Tcp'")
@@ -7316,6 +7332,17 @@ def change_rdp_port(new_port):
                 return res
     except Exception:
         pass
+
+    # The restriction must be re-appliable on the new port before we move it.
+    # An active restriction with an empty list cannot be applied at all, and
+    # moving the port would leave the new one open while reporting success.
+    restricted = bool(config.get("rdp_allow_active")) or lockdown_active()
+    allow_ips = lockdown_ips() if lockdown_active() \
+        else [str(i) for i in (config.get("rdp_allowed_ips") or [])]
+    if restricted and not allow_ips:
+        res["error"] = ("the RDP restriction is active but its allow-list is empty; "
+                        "restore the allow-list first (nothing was changed)")
+        return res
 
     # 1) Registry first — If we fail, we don’t touch anything at all
     if not ps_ok(f"Set-ItemProperty -Path {reg_path} "
@@ -7400,14 +7427,23 @@ def change_rdp_port(new_port):
     #    (The restriction rules remained on the old port, so the new one remained open to the world)
     config["rdp_port"] = new_port
     save_config()
-    if config.get("rdp_allow_active") or lockdown_active():
+    if restricted:
         # During lock: Manual, learned only when activated learn_for_lockdown
         # (The application reset was manual read only — If the lock depends on the learners
         #  The new port remains open to the world and the settings say "Forbidden"!)
-        ips = lockdown_ips() if lockdown_active() \
-            else [str(i) for i in (config.get("rdp_allowed_ips") or [])]
-        if ips:
-            res["allow"] = apply_rdp_allow(ips)
+        if apply_rdp_allow(allow_ips):
+            res["allow"] = True
+        else:
+            # Never report a successful change while the new port is open to the
+            # world. Fail closed by dropping the temporary allow rule; the
+            # rollback inside apply_rdp_allow may already have restored the
+            # previous restriction on this port.
+            res["allow"] = False
+            res["error"] = (_allow_fail_info or
+                            "the RDP restriction could not be applied on the new port") \
+                + f"; you are now on port {new_port}"
+            _netsh(["advfirewall", "firewall", "delete", "rule",
+                    f"name=RDPMonitor RDP {new_port}"])
     return res
 
 
@@ -7565,7 +7601,15 @@ def _create_trusted_rules(port, ips):
     return True, ""
 
 
-def _rollback_rdp_allow(port, disabled_now, changed_profiles):
+def _rollback_rdp_allow(port, disabled_now, changed_profiles,
+                        prev_ips=None, prev_active=None):
+    """Undo a failed application and restore the restriction that was in force.
+
+    Restoring "no rule" or a general allow rule while a restriction was active
+    would silently reopen RDP to the world, so the previous allow-list is
+    reinstalled instead. When the previous state cannot be reconstructed, the
+    rollback fails closed (no allow rule) rather than opening the port.
+    """
     saved = list(config.get("rdpallow_disabled_rules") or [])
     for rid in disabled_now:
         if _enable_saved_rule(rid) and rid in saved:
@@ -7578,10 +7622,27 @@ def _rollback_rdp_allow(port, disabled_now, changed_profiles):
                  f"-DefaultInboundAction {original} -ErrorAction Stop", timeout=60):
             pre.pop(prof, None)
     config["pre_default_inbound"] = pre
+    if prev_active is None:
+        prev_active = bool(config.get("rdp_allow_active")) or lockdown_active()
+    if prev_ips is None:
+        prev_ips = lockdown_ips() if lockdown_active() \
+            else [str(i) for i in (config.get("rdp_allowed_ips") or [])]
     _delete_allow_rules(port)
-    fallback_ok, _ = _create_general_rdp_rule(port)
+    if not prev_active:
+        ok, _ = _create_general_rdp_rule(port)
+        save_config()
+        return ok
+    if not prev_ips:
+        # A restriction was active but its list is unknown: never fall back to
+        # an open port. Leave RDP closed and let the operator review it.
+        save_config()
+        return False
+    ok, err = _create_trusted_rules(port, prev_ips)
+    if not ok:
+        print(f"[rdpallow] rollback could not restore the previous allow-list: {err}")
+        _delete_allow_rules(port)
     save_config()
-    return fallback_ok
+    return ok
 
 
 def apply_rdp_allow(ips):
@@ -7593,6 +7654,26 @@ def apply_rdp_allow(ips):
         return False
     ips = list(dict.fromkeys(canonical_ip(ip) for ip in ips))
     port = int(config.get("rdp_port", 3389))
+    # Capture the restriction that is in force before this attempt, so a failure
+    # can restore it instead of opening RDP with a general allow rule.
+    lock = lockdown_active()
+    prev_active = bool(config.get("rdp_allow_active")) or lock
+    prev_ips = []
+    for raw in (lockdown_ips() if lock
+                else [str(i) for i in (config.get("rdp_allowed_ips") or [])]):
+        canon = canonical_ip(raw)
+        if canon and canon not in prev_ips:
+            prev_ips.append(canon)
+
+    def _rollback(reason, disabled_now=None, changed_profiles=None):
+        global _allow_fail_info
+        _allow_fail_info = reason
+        if not _rollback_rdp_allow(port, disabled_now or [], changed_profiles or [],
+                                   prev_ips, prev_active):
+            _allow_fail_info += (" - the previous restriction could not be restored; "
+                                 "review /firewall")
+        return False
+
     if not ips:
         _delete_allow_rules(port)
         counts = [_firewall_rule_count(name) for name in
@@ -7623,26 +7704,26 @@ def apply_rdp_allow(ips):
     ok, err = _create_trusted_rules(port, ips)
     if not ok:
         print(f"[rdpallow] allow rule error: {err}")
-        _allow_fail_info = err
-        # Staging failed before the old rules were removed, so the previous
-        # state is intact. Never open RDP to the world as a fallback here.
+        _allow_fail_info = err or "the allow-list rules could not be installed"
+        # A failure usually happens before the previous rules are removed and
+        # they stay valid, so leave them untouched. Only rebuild the previous
+        # restriction when a later step (rename) already dropped it.
+        if prev_active and _firewall_rule_count(RDP_ALLOW_TCP_RULE) != 1:
+            return _rollback(_allow_fail_info)
         return False
     _netsh(["advfirewall", "firewall", "delete", "rule",
             f"name=RDPMonitor RDP {port}"])
 
     candidates, scoped_warns = _scan_broad_rules(port, trusted=ips)
     if candidates is None:
-        _allow_fail_info = "Broad bases scanning failed (PowerShell)"
-        _rollback_rdp_allow(port, [], [])
-        return False
+        return _rollback("Broad bases scanning failed (PowerShell)")
 
     disabled_now = []
     saved = list(config.get("rdpallow_disabled_rules") or [])
     for rid in candidates:
         if not _set_rule_enabled(rid, False):
-            _allow_fail_info = "Unable to disable broad permission rule: " + rid
-            _rollback_rdp_allow(port, disabled_now, [])
-            return False
+            return _rollback("Unable to disable broad permission rule: " + rid,
+                             disabled_now)
         disabled_now.append(rid)
         if rid not in saved:
             saved.append(rid)
@@ -7654,9 +7735,8 @@ def apply_rdp_allow(ips):
         leftover = ["<verification failed>"]
     if leftover:
         print(f"[rdpallow] verification failed, leftovers: {leftover}")
-        _allow_fail_info = "Broad rules of tolerance have not been broken: " + ", ".join(leftover[:5])
-        _rollback_rdp_allow(port, disabled_now, [])
-        return False
+        return _rollback("Broad rules of tolerance have not been broken: "
+                         + ", ".join(leftover[:5]), disabled_now)
 
     if scoped_warns:
         send_message(rtl("<b>Accuracy alert:</b> Allow rules are restricted to a specific program "
@@ -7674,9 +7754,8 @@ def apply_rdp_allow(ips):
             raise RuntimeError(_decode_out(r.stderr).strip())
         allow_profiles = [x for x in _decode_out(r.stdout).strip().split("|") if x]
     except Exception as e:
-        _allow_fail_info = "Unable to read firewall policy: " + str(e)[:120]
-        _rollback_rdp_allow(port, disabled_now, [])
-        return False
+        return _rollback("Unable to read firewall policy: " + str(e)[:120],
+                         disabled_now)
     changed_profiles = []
     if allow_profiles:
         pre = dict(config.get("pre_default_inbound") or {})
@@ -7686,9 +7765,8 @@ def apply_rdp_allow(ips):
             save_config()
             if not ps_ok(f"Set-NetFirewallProfile -Profile '{_ps_quote(prof)}' "
                          "-DefaultInboundAction Block -ErrorAction Stop", timeout=60):
-                _allow_fail_info = "Unable to convert inbound policy to Block: " + prof
-                _rollback_rdp_allow(port, disabled_now, changed_profiles)
-                return False
+                return _rollback("Unable to convert inbound policy to Block: " + prof,
+                                 disabled_now, changed_profiles)
             changed_profiles.append(prof)
         send_message(rtl("<b>Important note:</b> The default inbound policy was "
                          "Allow On: " + ", ".join(allow_profiles) + " — I turned it over "
@@ -11034,6 +11112,13 @@ def handle_command(text):
                              "And I restarted the service.\n"
                              "Try a second port or check the log: /botlog")
                 return
+            if res.get("error"):
+                send_message("[X] <b>The port changed but the restriction was not applied</b>\n"
+                             + esc(res["error"])
+                             + f"\nReconnect now: <b>IP:{port}</b>\n"
+                             "Fix the allow-list, then run /rdpallow apply confirm. "
+                             "Until then the new port stays closed to non-allowed IPs.")
+                return
             lines = [f"[OK] New port: <b>{port}</b> (Pretty sure he’s actually listening)"]
             if res.get("old"):
                 lines.append(f"Close the old port {current}")
@@ -11093,9 +11178,15 @@ def handle_command(text):
                     send_message(f"[OK] Added {ip}\n"
                                  "Activate the restriction with /rdpallow apply confirm")
         elif args[0] == "del" and len(args) >= 2 and args[1] in ips:
-            if active and not lockdown and len(ips) == 1:
-                send_buttons("[WARN] This is the last allowed IP. Removing it would open RDP to every IP. Review /rdpallow clear instead.",
-                             confirm_buttons("/rdpallow clear"))
+            remaining = [i for i in (lockdown_ips() if lockdown else ips)
+                         if i != args[1]]
+            if (active or lockdown) and not remaining:
+                if lockdown:
+                    send_message("[X] The last allowed IP cannot be removed while a lockdown "
+                                 "is active - add another trusted address first: /rdpallow add IP")
+                else:
+                    send_buttons("[WARN] This is the last allowed IP. Removing it would open RDP to every IP. Review /rdpallow clear instead.",
+                                 confirm_buttons("/rdpallow clear"))
                 return
             ips.remove(args[1])
             config["rdp_allowed_ips"] = ips
@@ -11106,14 +11197,8 @@ def handle_command(text):
                 apply_rdp_allow(lockdown_ips())
                 send_message(f"[OK] Removed {args[1]} And updated the rules")
             elif active:
-                if ips:
-                    apply_rdp_allow(ips)
-                    send_message(f"[OK] Removed {args[1]} And updated the rules")
-                else:
-                    apply_rdp_allow([])
-                    config["rdp_allow_active"] = False
-                    save_config()
-                    send_message("The list became empty, so I canceled the entire list")
+                apply_rdp_allow(ips)
+                send_message(f"[OK] Removed {args[1]} And updated the rules")
             else:
                 send_message(f"[OK] Removed {args[1]} From the list")
         elif args[0] == "apply":
@@ -11330,11 +11415,20 @@ def handle_command(text):
                                  "Permanent confinement: /rdpallow apply confirm")
         elif args[0] == "del" and len(args) >= 2:
             target_ip = args[1]
-            if (target_ip in ips and len(ips) == 1
-                    and config.get("rdp_allow_active") and not lockdown_active()):
-                send_buttons("[WARN] This is the last allowed IP. Removing it would open RDP to every IP. Review /rdpallow clear instead.",
-                             confirm_buttons("/rdpallow clear"))
-                return
+            lock = lockdown_active()
+            restricted = bool(config.get("rdp_allow_active")) or lock
+            known = dict(config.get("learned_ips") or {})
+            if restricted and (target_ip in ips or target_ip in known):
+                remaining = [i for i in (lockdown_ips() if lock else ips)
+                             if i != target_ip]
+                if not remaining:
+                    if lock:
+                        send_message("[X] The last allowed IP cannot be removed while a lockdown "
+                                     "is active - add another trusted address first: /rdpallow add IP")
+                    else:
+                        send_buttons("[WARN] This is the last allowed IP. Removing it would open RDP to every IP. Review /rdpallow clear instead.",
+                                     confirm_buttons("/rdpallow clear"))
+                    return
             removed = False
             if target_ip in ips:
                 ips.remove(target_ip)
