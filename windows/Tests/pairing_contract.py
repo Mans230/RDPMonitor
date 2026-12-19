@@ -13,7 +13,8 @@ def main():
     handoffs = Pairings()
     first = True
     confirmation = None
-    for line in sys.stdin:
+    # .NET Framework may prefix redirected input with a UTF-8 BOM on CI.
+    for line in sys.stdin.buffer:
         request = json.loads(line)
         path, body = request["path"], request["body"]
         assert request["origin"] == origin
