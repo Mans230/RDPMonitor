@@ -5,10 +5,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -18,7 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import io.github.mans230.rdpmonitor.core.model.ResourcePoint
 import io.github.mans230.rdpmonitor.ui.theme.*
@@ -33,7 +36,11 @@ fun bytes(value: Long?): String {
 fun rate(value: Double?) = value?.let { String.format(Locale.US, "%.1f Mbps", it * 8 / 1_000_000) } ?: "—"
 
 @Composable fun Section(title: String, subtitle: String? = null, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Box(modifier) { CossFrame(title, subtitle) { CossPanel(content = content) } }
+    LiquidCard(modifier) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        subtitle?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
+        content()
+    }
 }
 @Composable fun MetricRow(label: String, value: String, detail: String? = null) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -41,7 +48,7 @@ fun rate(value: Double?) = value?.let { String.format(Locale.US, "%.1f Mbps", it
             Text(label, style = MaterialTheme.typography.bodyLarge)
             detail?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodyMedium) }
         }
-        Text(value, Modifier.weight(.55f), textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        AnimatedReading(value, modifier = Modifier.weight(.55f), textAlign = androidx.compose.ui.text.style.TextAlign.End,
             style = ReadingStyle.copy(fontSize = 16.sp), color = if (value == "—") Muted else MaterialTheme.colorScheme.onSurface)
     }
 }
@@ -50,16 +57,32 @@ val PageStackGap = 12.dp
 
 @Composable fun PageTitle(title: String, detail: String) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, Modifier.testTag("page-title-$title"), style = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 27.sp, letterSpacing = (-.5).sp))
+        Text(title, Modifier.testTag("page-title-$title"), style = MaterialTheme.typography.titleLarge.copy(fontSize = 32.sp, lineHeight = 36.sp, letterSpacing = (-.5).sp))
         if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Muted)
     }
 }
 @Composable fun Notice(text: String, warning: Boolean = false) {
-    Row(Modifier.fillMaxWidth().border(1.dp, Rule, RoundedCornerShape(8.dp)).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.fillMaxWidth().border(1.dp, Rule, RoundedCornerShape(LiquidRadius.Field)).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(if (warning) "!" else "·", color = if (warning) Warning else Signal, fontWeight = FontWeight.Bold)
         Text(text, color = Muted, style = MaterialTheme.typography.bodyMedium)
     }
 }
+@Composable fun EmptyState(title: String, detail: String, modifier: Modifier = Modifier) {
+    LiquidCard(modifier, inset = 20.dp) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Surface(Modifier.size(42.dp), shape = RoundedCornerShape(LiquidRadius.Field), color = Tray) {
+                Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    Icon(androidx.compose.material.icons.Icons.Outlined.Inbox, null, Modifier.size(20.dp), tint = Muted)
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
 @Composable fun PulseMark() {
     Icon(CossIcons.Server, "RDPMonitor server", Modifier.size(20.dp), tint = Signal)
 }
@@ -82,18 +105,21 @@ fun chartAxisLabels(seconds: Int): List<String> =
     label: (Double) -> String = { "${it.toInt()}%" }, wideScale: Boolean = false, timeRangeSeconds: Int? = null) {
     val timeRange = timeRangeSeconds ?: if (day) 86_400 else 1_800
     val visible = remember(points, timeRange) { points.filter { it.secondsAgo in 0..timeRange } }
-    val ink = Signal; val muted = Muted; val rule = Rule
+    val ink = Accent; val muted = Muted; val rule = Rule
+    val axisScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.height(if (cpuOnly) 90.dp else 160.dp).width(if (wideScale) 60.dp else 32.dp),
+        Column(Modifier.height(if (cpuOnly) 90.dp else 160.dp).widthIn(min = ((if (wideScale) 60f else 32f) * axisScale).dp),
             verticalArrangement = Arrangement.SpaceBetween) {
-            listOf(maxReading, maxReading / 2, 0.0).forEach { Text(label(it), color = Muted, fontSize = 11.sp) }
+            listOf(maxReading, maxReading / 2, 0.0).forEach {
+                Text(label(it), color = Muted, fontSize = 11.sp, maxLines = 1,
+                    autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = 11.sp))
+            }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Canvas(Modifier.fillMaxWidth().height(if (cpuOnly) 90.dp else 160.dp).semantics {
+            Spacer(Modifier.fillMaxWidth().height(if (cpuOnly) 90.dp else 160.dp).semantics {
                 contentDescription = "${if (cpuOnly) seriesName else "CPU and memory"} history, ${label(0.0)} to ${label(maxReading)}. Missing samples are gaps."
-            }) {
-                repeat(3) { i -> drawLine(rule, Offset(0f, size.height * i / 2), Offset(size.width, size.height * i / 2), 1.dp.toPx()) }
-                fun line(color: Color, get: (ResourcePoint) -> Double?) {
+            }.drawWithCache {
+                fun line(get: (ResourcePoint) -> Double?): Path {
                     val path = Path(); var started = false
                     visible.forEach { point ->
                         val value = get(point)
@@ -104,10 +130,17 @@ fun chartAxisLabels(seconds: Int): List<String> =
                             started = true
                         }
                     }
-                    drawPath(path, color, style = Stroke(2.dp.toPx()))
+                    return path
                 }
-                line(ink) { it.cpu }; if (!cpuOnly) line(muted) { it.ram }
-            }
+                val cpu = line { it.cpu }
+                val ram = if (cpuOnly) null else line { it.ram }
+                val stroke = Stroke(2.dp.toPx())
+                onDrawBehind {
+                    repeat(3) { i -> drawLine(rule, Offset(0f, size.height * i / 2), Offset(size.width, size.height * i / 2), 1.dp.toPx()) }
+                    drawPath(cpu, ink, style = stroke)
+                    if (ram != null) drawPath(ram, muted, style = stroke)
+                }
+            })
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 chartAxisLabels(timeRange).forEach { Text(it, color = Muted, fontSize = 11.sp) }
             }

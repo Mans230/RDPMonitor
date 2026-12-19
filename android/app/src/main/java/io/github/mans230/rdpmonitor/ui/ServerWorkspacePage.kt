@@ -3,7 +3,7 @@ package io.github.mans230.rdpmonitor.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -23,10 +23,10 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     }
 }
 
-@Composable fun AccountContent(name: String, email: String, onServers: () -> Unit, onSignOut: () -> Unit) {
+@Composable fun AccountContent(name: String, email: String, local: Boolean, onServers: () -> Unit, onSignOut: () -> Unit) {
     PageTitle("Account", "")
     CossFrame("Your account") { CossPanel {
-        Text(name.ifBlank { "Google account" }, style = MaterialTheme.typography.titleMedium)
+        Text(if (local) "This device" else name.ifBlank { "Google account" }, style = MaterialTheme.typography.titleMedium)
         if (email.isNotBlank()) Text(email, color = Muted)
         WorkspaceLink("Server connections", onServers)
         val appearance = appearanceAction()
@@ -45,11 +45,12 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     var removing by remember { mutableStateOf<ServerProfile?>(null) }
     var disconnecting by remember { mutableStateOf(false) }
     PageTitle("Server connections", "")
+    RelayEntry(available)
     Spacer(Modifier.height(18.dp))
     CossFrame("Your servers", headerActions = { CossOutlinedButton(onClick = onAdd, enabled = available) { Text("Add server") } }) { CossPanel {
         if (state.profiles.isEmpty()) Text("No servers added yet.", color = Muted)
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("saved-servers-list")) { items(state.profiles, key = { it.id }) { server ->
-            Row(Modifier.fillMaxWidth().testTag("server-${server.id}").heightIn(min = 56.dp).motionClickable(enabled = available) { inspected = server },
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("saved-servers-list")) { itemsIndexed(state.profiles, key = { _, server -> server.id }) { index, server ->
+            Row(Modifier.fillMaxWidth().testTag("server-${server.id}").staggered(index, maxIndex = 7).heightIn(min = 56.dp).motionClickable(enabled = available) { inspected = server },
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(server.name)
@@ -77,11 +78,11 @@ import io.github.mans230.rdpmonitor.ui.theme.*
         }, confirmButton = { CossOutlinedButton(onClick = { inspected = null }, modifier = Modifier.fillMaxWidth()) { Text("Done") } })
     }
     removing?.let { server -> CossDialog(onDismissRequest = { removing = null }, title = { Text("Remove ${server.name}?") },
-        text = { Text("Remove this saved connection from this account on this device. The Windows server is unchanged.") },
+        text = { Text("Remove this saved connection from this workspace. The Windows server is unchanged.") },
         confirmButton = { CossButton(onClick = { model.remove(server); removing = null }, enabled = available, modifier = Modifier.fillMaxWidth()) { Text("Remove server") } },
         dismissButton = { CossOutlinedButton(onClick = { removing = null }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } }) }
     if (disconnecting) CossDialog(onDismissRequest = { disconnecting = false }, title = { Text("Disconnect ${state.selected?.name}?") },
-        text = { Text("End this server session. Your Google sign-in and saved servers are kept.") },
+        text = { Text("End this server session. Your workspace and saved servers are kept.") },
         confirmButton = { CossButton(onClick = { model.disconnect(); disconnecting = false }, enabled = available, modifier = Modifier.fillMaxWidth()) { Text("Disconnect") } },
         dismissButton = { CossOutlinedButton(onClick = { disconnecting = false }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } })
 }

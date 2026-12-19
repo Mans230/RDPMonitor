@@ -123,17 +123,20 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
 
 @Composable fun ManagementScreen(feature: Feature, state: AppState, model: RdpViewModel, openBrowser: (String) -> Unit,
     onFeature: (Feature) -> Unit = {}) {
-    val documents = ToolCatalog.documents(feature)
-    LaunchedEffect(feature, state.selected?.id, state.demo) { if (documents.isNotEmpty()) model.loadDocuments(documents.map { it.second }) }
+    val administration = state.administration && !state.demo
+    val documents = ToolCatalog.documentsFor(feature, administration)
+    LaunchedEffect(feature, state.selected?.id, state.demo, administration) { if (documents.isNotEmpty()) model.loadDocuments(documents.map { it.second }) }
     val edit: (Tool, Map<String, String>) -> Unit = model::editTool
     PageTitle(feature.title, feature.summary)
     if (state.demo) Notice("Demo mode. Server reads and changes are disabled.")
     else if (!state.connected) Notice("Session ended. Use Sign in again above to resume server tools.")
-    else if (!state.administration) {
-        Notice("This session has monitoring access only. Reconnect and approve administration access to use server tools.")
-        CossOutlinedButton(onClick = { model.reconnect(management = true) }) { Text("Approve administration for this server") }
+    else if (!administration) {
+        if (feature.requiresAdministration) {
+            Notice("Requires administration. This section reads and changes server settings that monitoring access cannot open.")
+            CossOutlinedButton(onClick = { model.reconnect(management = true) }) { Text("Request administration") }
+        } else Notice("This session has monitoring access only. Reconnect and approve administration access to use server tools.")
     }
-    if (state.documentLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Signal)
+    if (state.administration) if (state.documentLoading) LoadingStrip(Modifier.padding(vertical = 2.dp))
     val controls = if (state.administration && state.connected && !state.demo && !state.actionBusy) edit else null
     fun document(path: String) = if (state.demo) DemoDocuments.at(path) else state.documents[path]
     if (feature == Feature.RdpAccess && !state.demo && state.connected && state.administration) {
@@ -149,10 +152,15 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
         val tools = ToolCatalog.tools(feature).filter { feature != Feature.Commands || it.action == "run_command" }
         val ownedDocuments = if (feature == Feature.Commands) emptyList() else documents
         val owners = (ownedDocuments.map { documentSection(feature, it.second) } + tools.map { toolSection(feature, it) }).distinct()
-        owners.forEach { owner ->
+        if (!administration && feature.requiresAdministration) CossFrame("Monitoring tools", description = "These areas stay read-only in a monitoring session. Approve administration to open the server settings this page owns.") { CossPanel {
+            listOf(Feature.Reference, Feature.Diagnostics, Feature.History).filter { it != feature }.forEach { target ->
+                DirectoryRow(target.title) { onFeature(target) }
+            }
+        } }
+        else owners.forEachIndexed { ownerIndex, owner ->
             val ownedTools = tools.filter { toolSection(feature, it) == owner }
             val parts = ownedDocuments.filter { documentSection(feature, it.second) == owner || feature == Feature.Cloud && owner in setOf("System image", "Cloud destinations") && it.second == "/api/setup" || feature == Feature.Updates && owner == "Update policy" && it.second == "/api/suite-update" }
-            CossFrame(owner) {
+            CossFrame(owner, modifier = Modifier.staggered(ownerIndex)) {
             if (parts.isNotEmpty()) CossPanel {
                 parts.forEach { (title, path) ->
                     state.documentErrors[path]?.let { Notice(it, warning = true) }
@@ -169,7 +177,8 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
                             }
                             else -> true
                         } }) }
-                        ?: Text(if (state.documentLoading) "Loading $title…" else "$title unavailable. Refresh to retry.", color = Muted)
+                        ?: if (state.documentLoading) LoadingSkeleton(Modifier.padding(vertical = 8.dp))
+                        else Text(if (administration) "$title unavailable. Refresh to retry." else "$title needs administration access.", color = Muted)
                 }
             }
             if (ownedTools.isNotEmpty()) CossPanel { ContextualTools(ownedTools, state) { edit(it, existingValues(it, state)) } }
@@ -209,7 +218,7 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
     CossDialog(onDismissRequest = model::hideOperation, title = { Text(state.operationTitle) }, text = {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Server: ${state.operationServer}", color = Muted)
-            if (state.actionBusy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Waiting for the server. This operation will not be automatically repeated.") }
+            if (state.actionBusy) { LoadingStrip(); Text("Waiting for the server. This operation will not be automatically repeated.") }
             state.actionResult?.let { NativeDocument(redactedDetails(it), openBrowser) }
         }
     }, confirmButton = { CossTextButton(onClick = { if (state.actionBusy) model.hideOperation() else model.dismissOperation() }) { Text(if (state.actionBusy) "Continue in background" else "Done") } })
@@ -225,7 +234,7 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
                     Text("${label(key)}: ${(value as? JsonPrimitive)?.content ?: value.toString()}", style = MaterialTheme.typography.bodyMedium)
                 }
             }
-        }, confirmButton = { CossButton(onClick = model::confirmAction, modifier = Modifier.fillMaxWidth()) { Text("Confirm and run") } }, dismissButton = { CossOutlinedButton(onClick = model::cancelReview, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } })
+        }, confirmButton = { CossButton(onClick = model::confirmAction, accent = true, modifier = Modifier.fillMaxWidth()) { Text("Confirm and run") } }, dismissButton = { CossOutlinedButton(onClick = model::cancelReview, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } })
     }
 }
 
@@ -334,8 +343,8 @@ private fun existingValues(tool: Tool, state: AppState): Map<String, String> {
         CossField(if (argumentRequired) "Required parameter · see hint above" else "Optional parameters · see hint above", argument, { model.diagnosticInput(selected, it) }, modifier = Modifier.fillMaxWidth())
         val path = "/api/diag?op=$selected&arg=" + URLEncoder.encode(argument, "UTF-8")
         val running = path in state.diagnostics
-        CossButton(onClick = { model.loadDocuments(listOf(path)) }, enabled = !state.demo && state.administration && !running && (!argumentRequired || argument.isNotBlank())) { Text(if (running) "Diagnostic running…" else "Run diagnostic") }
-        if (running) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("You can switch pages. This diagnostic keeps running.", color = Muted) }
+        CossButton(onClick = { model.loadDocuments(listOf(path)) }, accent = true, enabled = !state.demo && state.administration && !running && (!argumentRequired || argument.isNotBlank())) { Text(if (running) "Diagnostic running…" else "Run diagnostic") }
+        if (running) { LoadingStrip(); Text("You can switch pages. This diagnostic keeps running.", color = Muted) }
         state.documentErrors[path]?.let { Notice(it, true) }
         state.documents[path]?.let { NativeDocument(it, openBrowser) }
         CossOutlinedButton(onClick = { reportLimit = 12000; details = true }, enabled = state.documents.isNotEmpty() || state.documentErrors.isNotEmpty()) { Text("Report details") }

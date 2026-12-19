@@ -6,6 +6,8 @@ import androidx.credentials.*
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
@@ -20,28 +22,39 @@ import java.util.concurrent.TimeUnit
 
 data class GoogleProfile(val subject: String, val email: String, val name: String)
 
-/** A local app identity only. Google identity never authorizes a server API or replaces PKCE. */
+/** The Google monitor exchanges a nonce-bound ID token with Windows. Panel pairing remains separate. */
 object GoogleIdentity {
-    private val http = OkHttpClient.Builder().followRedirects(false).callTimeout(15, TimeUnit.SECONDS).build()
-    suspend fun signIn(activity: Context, clientId: String): GoogleProfile {
+    private val http by lazy { OkHttpClient.Builder().followRedirects(false).callTimeout(15, TimeUnit.SECONDS).build() }
+    suspend fun signIn(activity: Context, clientId: String): GoogleProfile =
+        verifiedCredential(activity, clientId).first
+
+    internal suspend fun verifiedCredential(activity: Context, clientId: String, challenge: String? = null): Pair<GoogleProfile, String> {
         require(clientId.endsWith(".apps.googleusercontent.com")) { "Google sign-in needs the app's OAuth client ID configured." }
-        val nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
+        val nonce = challenge ?: Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
         val option = GetSignInWithGoogleOption.Builder(clientId).setNonce(nonce).build()
-        val result = CredentialManager.create(activity).getCredential(MutableContextWrapper(activity), GetCredentialRequest(listOf(option)))
-        val credential = result.credential
-        require(credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) { "Google did not return a supported sign-in credential." }
-        val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
-        return withContext(Dispatchers.IO) {
-            val keys = http.newCall(Request.Builder().url("https://www.googleapis.com/oauth2/v3/certs").build()).execute().use { response ->
-                require(response.isSuccessful) { "Could not verify Google sign-in. Try again." }
-                val bytes = response.body?.byteStream()?.use { input ->
-                    val buffer = ByteArray(65537); var size = 0
-                    while (size < buffer.size) { val count = input.read(buffer, size, buffer.size - size); if (count < 0) break; size += count }
-                    require(size <= 65536); buffer.copyOf(size)
-                } ?: error("Google verification is unavailable.")
-                Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
+        return supervisorScope {
+            // Fetch public verification keys while the user chooses their account.
+            val keys = async(Dispatchers.IO) {
+                val request = Request.Builder().url("https://www.googleapis.com/oauth2/v3/certs").build()
+                val body = http.newCall(request).awaitText(65536L) {
+                    IllegalStateException("Could not verify Google sign-in. Try again.")
+                }
+                Json.parseToJsonElement(body).jsonObject
             }
-            verify(token, keys, clientId, nonce, System.currentTimeMillis() / 1000)
+            try {
+                val result = CredentialManager.create(activity).getCredential(
+                    MutableContextWrapper(activity), GetCredentialRequest(listOf(option)))
+                val credential = result.credential
+                require(credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    "Google did not return a supported sign-in credential."
+                }
+                val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
+                withContext(Dispatchers.Default) {
+                    verify(token, keys.await(), clientId, nonce, System.currentTimeMillis() / 1000) to token
+                }
+            } finally {
+                keys.cancel()
+            }
         }
     }
     suspend fun clear(context: Context) { CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest()) }

@@ -2,6 +2,9 @@ package io.github.mans230.rdpmonitor
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
@@ -9,7 +12,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.ViewModelProvider
 import io.github.mans230.rdpmonitor.feature.more.Feature
+import io.github.mans230.rdpmonitor.feature.more.MoreScreen
 import io.github.mans230.rdpmonitor.feature.more.ToolCatalog
+import io.github.mans230.rdpmonitor.feature.more.requiresAdministration
 import io.github.mans230.rdpmonitor.feature.more.banDuration
 import io.github.mans230.rdpmonitor.feature.more.failedLoginCard
 import io.github.mans230.rdpmonitor.ui.components.*
@@ -42,7 +47,7 @@ class ShellHeaderTest {
         header()
         val bar = bounds("shell-top-bar")
         check(bar.height <= 64f) { "The shared header is no longer one compact row: ${bar.height}px tall." }
-        val tops = listOf("shell-server", "shell-theme", "shell-appearance", "shell-refresh").map { bounds(it).top }
+        val tops = listOf("shell-server", "shell-theme", "shell-refresh").map { bounds(it).top }
         check(tops.max() - tops.min() <= 4f) { "Header controls left a single row: $tops" }
         ui.onNodeWithTag("shell-server").assertIsDisplayed()
         // The selector carries the connection state and the newest sample time, not a second row.
@@ -65,22 +70,29 @@ class ShellHeaderTest {
         } } } }
         ui.onNodeWithContentDescription("Server connections").assertIsDisplayed().performClick()
         ui.runOnIdle { assertEquals(1, served) }
-        val tops = listOf("shell-back", "shell-server", "shell-theme", "shell-appearance", "shell-refresh").map { bounds(it).top }
+        ui.onNodeWithTag("shell-appearance").assertDoesNotExist()
+        check(bounds("shell-server").width >= 100f) { "Secondary controls crowded out the server selector" }
+        val tops = listOf("shell-back", "shell-server", "shell-theme", "shell-refresh").map { bounds(it).top }
         check(tops.max() - tops.min() <= 6f) { "Header controls wrapped instead of staying in one row: $tops" }
-        listOf("shell-back", "shell-server", "shell-theme", "shell-appearance", "shell-refresh").forEach { tag ->
+        listOf("shell-back", "shell-server", "shell-theme", "shell-refresh").forEach { tag ->
             val area = bounds(tag)
             check(area.height >= 44f && area.width >= 44f) { "$tag is below the 44dp touch area: $area" }
         }
     }
 
     @Test fun oneHeaderRefreshReloadsTheDocumentsEachPageOwns() {
+        // Administration sections refresh the full catalog; monitoring refreshes only read-allowed documents.
         assertEquals(listOf("/api/security", "/api/rdp", "/api/traps"), sectionDocumentPaths(Feature.Protection, Destination.More, administration = true))
         assertEquals(listOf("/api/backup", "/api/setup", "/api/setup/jobs"), sectionDocumentPaths(Feature.Backups, Destination.More, administration = true))
         assertEquals(listOf("/api/settings"), sectionDocumentPaths(Feature.Settings, Destination.More, administration = true))
         assertTrue(sectionDocumentPaths(Feature.Processes, Destination.More, administration = true).isEmpty())
-        // Every section page is refreshed from the same document list the page itself loads.
+        assertTrue(sectionDocumentPaths(Feature.Protection, Destination.More, administration = false).isEmpty())
+        assertEquals(listOf("/api/docs"), sectionDocumentPaths(Feature.Reference, Destination.More, administration = false))
+        assertEquals(listOf("/api/disk/processes"), sectionDocumentPaths(null, Destination.Disk, administration = false))
+        // Every administration section page is refreshed from the same document list the page itself loads.
         Feature.entries.forEach { feature ->
-            assertEquals(ToolCatalog.documents(feature).map { it.second }, sectionDocumentPaths(feature, Destination.More, administration = true))
+            assertEquals(ToolCatalog.documentsFor(feature, administration = true).map { it.second }, sectionDocumentPaths(feature, Destination.More, administration = true))
+            assertEquals(ToolCatalog.documentsFor(feature, administration = false).map { it.second }, sectionDocumentPaths(feature, Destination.More, administration = false))
         }
         assertEquals(listOf("/api/backup", "/api/sysinfo"), sectionDocumentPaths(null, Destination.Overview, administration = true))
         assertTrue(sectionDocumentPaths(null, Destination.Overview, administration = false).isEmpty())
@@ -129,16 +141,54 @@ class ShellHeaderTest {
     }
 }
 
+/** The More directory labels administration-only rows when the session is monitoring-only. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w390dp-h844dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class MoreScopeLabelTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    private fun directory(administration: Boolean, onFeature: (Feature) -> Unit = {}) {
+        ui.setContent { RdpTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
+            MoreScreen(onFeature, onConnections = {}, administration = administration)
+        } } }
+        ui.onNodeWithText("Advanced tools").performScrollTo().performClick()
+    }
+
+    @Test fun monitoringModeLabelsAdministrationOnlyRows() {
+        directory(administration = false)
+        ui.onNodeWithTag("feature-Protection").assertExists()
+        // Every administration-only feature row carries the Admin label in a monitoring session.
+        ui.onAllNodes(hasText("Admin")).assertCountEquals(Feature.entries.count { it.requiresAdministration })
+        // Primary monitoring rows carry no admin label.
+        ui.onNodeWithTag("feature-Processes").assertExists()
+        ui.onNodeWithText("Processes").assertExists()
+    }
+
+    @Test fun administrationModeShowsNoAdminLabels() {
+        directory(administration = true)
+        ui.onAllNodes(hasText("Admin", substring = true)).assertCountEquals(0)
+    }
+}
+
 /** The demo shell proves the repeated header rows are gone end to end. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w390dp-h844dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ShellHeaderJourneyTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @org.junit.Before fun enterTools() = ui.enterPrivateTools()
     private val model get() = ViewModelProvider(ui.activity)[RdpViewModel::class.java]
     private fun dock(label: String) {
+        if (label in setOf("Protection", "Backups")) {
+            dock("Manage")
+            ui.onNodeWithTag("app-content").performScrollToNode(hasTestTag("feature-$label"))
+            ui.onNodeWithTag("feature-$label").performClick()
+            return
+        }
+        val tab = if (label == "More") "Manage" else label
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
-        ui.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(hasTestTag("section-navigation"))).performClick()
+        ui.onNode(hasText(tab) and hasClickAction() and hasAnyAncestor(hasTestTag("section-navigation"))).performClick()
     }
 
     @Test fun shellKeepsOneCompactHeaderAndNoRepeatedPageChrome() {

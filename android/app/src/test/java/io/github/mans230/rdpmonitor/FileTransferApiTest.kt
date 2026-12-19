@@ -1,7 +1,7 @@
 package io.github.mans230.rdpmonitor
 
 import io.github.mans230.rdpmonitor.core.model.*
-import io.github.mans230.rdpmonitor.core.network.PanelApi
+import io.github.mans230.rdpmonitor.core.network.*
 import io.github.mans230.rdpmonitor.feature.more.privateDesktopAddress
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -70,12 +70,23 @@ class FileTransferApiTest {
         assertEquals(DataResult.Ready(RemoteUpload(4, true)), client.uploadChunk(id, 2, "okXX".toByteArray(), 2))
     }
 
+    @Test fun localExpiryDoesNotBlockTheRequestAndAReal401StillSignsOut() = runBlocking {
+        var requests = 0
+        val expired = session.copy(expiresAt = 1)
+        val client = PanelApi(OkHttpClient.Builder().addInterceptor { chain ->
+            requests++
+            reply(chain.request(), 401).body("{}".toResponseBody()).build()
+        }.build()).FilesConnection(profile) { expired }
+        assertEquals(DataResult.SignInRequired, client.limits())
+        assertEquals(1, requests)
+    }
+
     @Test fun desktopAddressOnlyUsesSelectedPrivateServerAndReportedPort() {
         assertEquals("pc.fixture.ts.net:3390", privateDesktopAddress(profile.origin, 3390))
         assertNull(privateDesktopAddress(profile.origin, null))
         assertNull(privateDesktopAddress(profile.origin, 65536))
         assertNull(privateDesktopAddress("https://pc.fixture.ts.net?host=bad.example", 3389))
-        assertNull(privateDesktopAddress("https://public.example", 3389))
+        assertEquals("panel.example.net:3389", privateDesktopAddress("https://panel.example.net:9443", 3389))
     }
 
     /** The panel's advertised limits and listing are read as sent; rows this client cannot address are dropped. */
@@ -173,13 +184,29 @@ class FileTransferApiTest {
     }
 
     @Test fun aRefusedGrantIsToldApartByItsOwnScope() = runBlocking {
-        assertEquals(DataResult.Failed("This monitoring connection does not have permission for that file operation."
-            + " Approve administration access on Windows to use file transfers."),
+        assertEquals(DataResult.Failed("The Windows owner can allow monitoring downloads. Uploads require administration.", accessDenied = true),
             filesClient(403, scope = "monitoring:read").limits())
-        assertEquals(DataResult.Failed("This server did not allow that file operation for this connection."),
+        assertEquals(DataResult.Failed("Windows denied access. Check its file-transfer permissions.", accessDenied = true),
             filesClient(403).limits())
     }
 
     private fun reply(request: Request, code: Int) = Response.Builder().request(request)
         .protocol(Protocol.HTTP_1_1).message("Fixture").code(code)
+
+    @Test fun deniedOptionalEndpointsDoNotInvalidateASession() = runBlocking {
+        for (code in listOf(401, 403)) {
+            val api = PanelApi(OkHttpClient.Builder().addInterceptor { chain ->
+                reply(chain.request(), code).body("{}".toResponseBody()).build()
+            }.build())
+            val search = api.search(profile, session, "test")
+            val network = api.networkProbe(profile, session)
+            if (code == 401) {
+                assertEquals(DataResult.SignInRequired, search)
+                assertEquals(NetworkProbeFailureKind.AuthExpired, (network as NetworkProbeResult.Failed).failure.kind)
+            } else {
+                assertTrue(search is DataResult.Failed)
+                assertEquals(NetworkProbeResult.Unsupported, network)
+            }
+        }
+    }
 }

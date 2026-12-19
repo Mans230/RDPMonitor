@@ -2,12 +2,10 @@ package io.github.mans230.rdpmonitor.ui.components
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -27,24 +25,23 @@ val LocalAppAccount = staticCompositionLocalOf<(() -> Unit)?> { null }
 val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /** Native insets replace the reference's fixed artboard height; its content geometry is preserved. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable fun OnboardingScaffold(onBack: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {},
-                                  footer: (@Composable () -> Unit)? = null, content: @Composable BoxScope.() -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize().then(pageMotion(onBack != null)).background(Ground).safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+                                  footer: (@Composable () -> Unit)? = null, headerTitle: String = "RDPMonitor", content: @Composable BoxScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Ground).safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         val narrow = maxWidth < 350.dp
         Column(Modifier.widthIn(max = 410.dp).fillMaxSize().padding(horizontal = if (narrow) 20.dp else 24.dp, vertical = 24.dp)) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Icon(CossIcons.Server, null, Modifier.size(21.dp))
-                Text("RDPMonitor", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = if (narrow) 14.sp else 15.sp, letterSpacing = (-.4).sp))
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                if (onBack != null) MotionIconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Go back", Modifier.size(18.dp))
+                } else Icon(CossIcons.Server, null, Modifier.size(21.dp))
+                Text(headerTitle, Modifier.weight(1f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium.copy(fontFamily = if (headerTitle == "PAIRING") MonoFont else InterfaceFont, fontSize = if (headerTitle == "PAIRING") 10.sp else if (narrow) 14.sp else 15.sp, letterSpacing = (-.4).sp),
+                    autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = if (headerTitle == "PAIRING") 8.sp else 10.sp,
+                        maxFontSize = if (headerTitle == "PAIRING") 10.sp else if (narrow) 14.sp else 15.sp))
                 actions()
                 val toggle = LocalToggleAppearance.current; val dark = LocalDarkAppearance.current
-                MotionIconButton(onClick = toggle, modifier = Modifier.size(44.dp).offset(x = 7.dp)) {
+                MotionIconButton(onClick = toggle, modifier = Modifier.size(48.dp)) {
                     Icon(if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, "Toggle appearance", Modifier.size(18.dp))
-                }
-            }
-            if (onBack != null) {
-                Spacer(Modifier.height(30.dp))
-                MotionIconButton(onClick = onBack, modifier = Modifier.size(44.dp).offset(x = (-8).dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Go back", Modifier.size(18.dp))
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth(), content = content)
@@ -70,49 +67,35 @@ val LocalServerWorkspace = staticCompositionLocalOf<(() -> Unit)?> { null }
     }
 }
 
-@Composable fun OnboardingMark(small: Boolean = false) {
-    Surface(Modifier.size(if (small) 54.dp else 66.dp), shape = RoundedCornerShape(if (small) 14.dp else 18.dp),
-        color = Tray, border = BorderStroke(1.dp, Rule)) {
-        Box(contentAlignment = Alignment.Center) { Icon(CossIcons.ServerThin, null, Modifier.size(if (small) 27.dp else 32.dp)) }
-    }
-}
-
-@Composable fun WelcomePage(onStart: () -> Unit) {
-    val narrow = LocalConfiguration.current.screenWidthDp < 350
-    OnboardingScaffold(footer = { OnboardingPrimary("Get started", onStart) }) {
-        OnboardingBody(bottomInset = 26, centered = true) {
-            BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Image(serverArtwork(), null, Modifier.widthIn(max = 320.dp).fillMaxWidth().height(if (maxWidth < 310.dp) 215.dp else 240.dp))
+@Composable fun WelcomePage(returning: Boolean, enabled: Boolean, onStart: () -> Unit,
+                            onGoogle: (() -> Unit)?, error: String?, back: (() -> Unit)? = null) {
+    OnboardingScaffold(onBack = back, footer = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            error?.let { Text(it, color = Signal) }
+            OnboardingPrimary(if (returning) "Open my servers" else "Continue without Google", onStart, enabled)
+            if (onGoogle != null) CossOutlinedButton(onClick = onGoogle, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                Image(GoogleMark, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(12.dp))
+                Text("Continue with Google")
             }
-            Spacer(Modifier.height(if (narrow) 28.dp else 35.dp))
-            Box(Modifier.padding(start = 4.dp)) { OnboardingHeadline("Your servers.\nOne place.") }
-        }
-    }
-}
-
-@Composable fun GoogleSignInPage(onBack: () -> Unit, onSignIn: () -> Unit, enabled: Boolean, error: String?) {
-    OnboardingScaffold(onBack, footer = {
-        Box(Modifier.fillMaxWidth().height(24.dp).padding(bottom = 8.dp), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.VerifiedUser, null, Modifier.size(16.dp), tint = Muted)
         }
     }) {
-        OnboardingBody(bottomInset = 65, centered = true) {
-            Column(Modifier.padding(horizontal = 4.dp)) {
-                OnboardingMark(); Spacer(Modifier.height(28.dp))
-                OnboardingHeadline("Sign in to\nRDPMonitor.")
-                Spacer(Modifier.height(42.dp))
-                CossOutlinedButton(onClick = onSignIn, enabled = enabled, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                    Image(GoogleMark, null, Modifier.size(20.dp)); Spacer(Modifier.width(12.dp)); Text("Continue with Google")
-                }
-                error?.let { Spacer(Modifier.height(18.dp)); Text(it, color = Signal, style = MaterialTheme.typography.bodyMedium) }
+        OnboardingBody(centered = true) {
+            if (back == null) {
+                Image(serverArtwork(), null, Modifier.fillMaxWidth().height(190.dp))
+                Spacer(Modifier.height(24.dp))
             }
+            OnboardingHeadline(if (returning) "Your servers" else "Add your server")
+            Spacer(Modifier.height(10.dp))
+            Text(if (returning) "Open your saved connections on this device."
+                else "Pair with Windows to see live readings. Google is optional and cannot grant server access.", color = Muted)
         }
     }
 }
 
 @Composable fun OnboardingPrimary(label: String, action: () -> Unit, enabled: Boolean = true) {
     val phone = LocalConfiguration.current.screenWidthDp < 640
-    CossButton(onClick = action, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = if (phone) 44.dp else 40.dp)) {
+    CossButton(onClick = action, enabled = enabled, accent = true, modifier = Modifier.fillMaxWidth().heightIn(min = if (phone) 44.dp else 40.dp)) {
         Text(label, Modifier.weight(1f)); Icon(CossIcons.ArrowRight, null, Modifier.size(18.dp))
     }
 }

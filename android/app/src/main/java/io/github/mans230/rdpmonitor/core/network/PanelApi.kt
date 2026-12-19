@@ -3,6 +3,7 @@ package io.github.mans230.rdpmonitor.core.network
 import io.github.mans230.rdpmonitor.core.model.*
 import io.github.mans230.rdpmonitor.core.security.*
 import io.github.mans230.rdpmonitor.data.SnapshotDecoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,8 +27,21 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class ServerHealth(val pairingAvailable: Boolean)
+data class ServerHealth(val pairingAvailable: Boolean, val pairingDisabled: Boolean = false) {
+    internal val pairingMessage: String get() = if (pairingDisabled) "Enable mobile pairing on the server"
+        else "Update the server suite to enable app pairing."
+}
 data class PairingLaunch(val pending: PendingPairing, val url: String)
+
+/** Why a 1 Hz probe failed. The kind is evidence, not a guess at the server's internal state. */
+enum class NetworkProbeFailureKind { Timeout, Dns, Connect, Tls, AuthExpired, ServerError, Busy, Unknown }
+data class NetworkProbeFailure(val kind: NetworkProbeFailureKind, val httpStatus: Int?, val evidence: String)
+sealed interface NetworkProbeResult {
+    data class Ready(val sample: NetworkProbeSample) : NetworkProbeResult
+    data class Failed(val failure: NetworkProbeFailure) : NetworkProbeResult
+    /** Older panels do not have /api/network; keep using the network block in /api/stats. */
+    data object Unsupported : NetworkProbeResult
+}
 internal class ShortCodePairing(
     val pending: PendingPairing,
     val requestId: String,
@@ -41,7 +55,9 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
     private fun builder(origin: String, path: String, session: AppSession?, mutation: Boolean = false): Request.Builder {
         val canonical = PrivateOrigin.parse(origin)
         require(path.startsWith("/api/") || path == "/health")
-        if (session != null) require(session.origin == canonical && session.expiresAt > System.currentTimeMillis()) { "Sign in again." }
+        // The cached expiry is only local idle bookkeeping. Let the server decide whether the cookie
+        // is still valid so a successful request can slide the deadline instead of forcing a sign-in.
+        if (session != null) require(session.origin == canonical) { "Sign in again." }
         val builder = Request.Builder().url(canonical + path).header("Accept", "application/json")
             .header("User-Agent", "RDPMonitor-Android/0.1")
         session?.let { builder.header("Cookie", it.cookie) }
@@ -58,6 +74,8 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         val call = client.newCall(request.build())
         if (path == "/api/action") {
             call.timeout().timeout(330, TimeUnit.SECONDS)
+        } else if (path.startsWith("/api/network")) {
+            call.timeout().timeout(4, TimeUnit.SECONDS)
         } else if (path.startsWith("/api/diag") || path == "/api/setup") {
             call.timeout().timeout(180, TimeUnit.SECONDS)
         }
@@ -99,13 +117,33 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
             })
         }
 
+    /** A GET whose OkHttp call is cancelled with its coroutine, so a superseded search stops. */
+    private suspend fun requestAsync(origin: String, path: String, session: AppSession): Reply =
+        suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(builder(origin, path, session).build())
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+
+                override fun onResponse(call: Call, response: Response) {
+                    val reply = try {
+                        response.use(::readReply)
+                    } catch (error: Exception) {
+                        continuation.resumeWithException(error)
+                        return
+                    }
+                    continuation.resume(reply)
+                }
+            })
+        }
+
     private suspend fun <T> safe(block: suspend () -> DataResult<T>): DataResult<T> = withContext(Dispatchers.IO) {
         try { block() } catch (e: Exception) {
             when (e) {
                 is kotlinx.coroutines.CancellationException -> throw e
                 is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException ->
-                    DataResult.Failed("Cannot reach this server. Connect Tailscale on this device and check the private address.")
-                is javax.net.ssl.SSLException -> DataResult.Failed("Private HTTPS failed. Run bridge-check on Windows to verify the Tailscale Serve route and certificate.")
+                    DataResult.Failed("Cannot reach this server. Check your private network and the server address.")
+                is javax.net.ssl.SSLException -> DataResult.Failed("Private HTTPS failed. Run bridge-check on Windows to verify the HTTPS route and certificate.")
                 else -> DataResult.Failed("The server request could not be completed. Check the connection and retry.")
             }
         }
@@ -115,7 +153,13 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         val json = runCatching { Json.parseToJsonElement(reply.body).jsonObject }.getOrNull()
         if (reply.status != 200 || json?.get("ok")?.jsonPrimitive?.booleanOrNull != true || json["auth"]?.jsonPrimitive?.content != "passkey")
             DataResult.Failed("This address did not return a healthy Passkey-enabled RDPMonitor panel.")
-        else DataResult.Ready(ServerHealth(json["mobile_pairing"]?.jsonPrimitive?.booleanOrNull == true))
+        else {
+            fun flag(name: String) = (json[name] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+            val available = flag("mobile_pairing") == true
+            val disabled = flag("mobile_pairing") == false &&
+                (flag("mobile_pairing_supported") == true || flag("mobile_code_pairing") == false)
+            DataResult.Ready(ServerHealth(available, disabled))
+        }
     }
     /** Opt-in server bridge. Older servers return PairingUnavailable, never fake success. */
     suspend fun beginPairing(profile: ServerProfile, scope: String): DataResult<PairingLaunch> = safe {
@@ -248,12 +292,74 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
         }
     }
 
+    /**
+     * One inexpensive 1 Hz network read. Failures keep their transport evidence so the app can name a cause instead of
+     * guessing one; a missing endpoint is [NetworkProbeResult.Unsupported], not an outage.
+     */
+    suspend fun networkProbe(profile: ServerProfile, session: AppSession, sinceMillis: Long = 0L): NetworkProbeResult = withContext(Dispatchers.IO) {
+        try {
+            val path = if (sinceMillis > 0)
+                "/api/network?since=" + String.format(java.util.Locale.US, "%.3f", sinceMillis / 1_000.0)
+            else "/api/network"
+            val reply = request(profile.origin, path, session = session)
+            when {
+                reply.status == 200 -> NetworkProbeResult.Ready(SnapshotDecoder.networkProbe(reply.body))
+                reply.status in setOf(403, 404, 501) -> NetworkProbeResult.Unsupported
+                reply.status == 401 ->
+                    NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.AuthExpired, reply.status,
+                        "HTTP ${reply.status} sign-in expired"))
+                reply.status == 429 || reply.status in setOf(502, 503, 504) ->
+                    NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.Busy, reply.status,
+                        "HTTP ${reply.status} panel or relay unavailable"))
+                reply.status in 500..599 ->
+                    NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.ServerError, reply.status,
+                        "HTTP ${reply.status} server error"))
+                else ->
+                    NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.Unknown, reply.status,
+                        "HTTP ${reply.status}"))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: java.net.SocketTimeoutException) {
+            NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.Timeout, null, "Request timed out"))
+        } catch (_: java.net.UnknownHostException) {
+            NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.Dns, null, "DNS lookup failed"))
+        } catch (error: java.net.ConnectException) {
+            val detail = error.message?.takeIf { it.isNotBlank() }?.let { "Connection failed: $it" } ?: "Connection failed"
+            NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.Connect, null, detail))
+        } catch (_: javax.net.ssl.SSLException) {
+            NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.Tls, null, "TLS handshake failed"))
+        } catch (error: IOException) {
+            NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.Unknown, null,
+                error.message?.takeIf { it.isNotBlank() } ?: "Network request failed"))
+        } catch (_: Exception) {
+            NetworkProbeResult.Failed(NetworkProbeFailure(NetworkProbeFailureKind.Unknown, null, "Network request failed"))
+        }
+    }
+
     suspend fun resourceHistory(profile: ServerProfile, session: AppSession, sample: Snapshot): DataResult<List<ResourcePoint>> = safe {
         val reply = request(profile.origin, "/api/history", session = session)
         when (reply.status) {
             401 -> DataResult.SignInRequired
             200 -> DataResult.Ready(SnapshotDecoder.withHistory(sample, reply.body).history)
             else -> DataResult.Failed("Resource history is unavailable.")
+        }
+    }
+
+    /** Bounded server search: processes beyond the sample, transfer filenames and activity. */
+    suspend fun search(profile: ServerProfile, session: AppSession, query: String): DataResult<ServerSearchPayload> = safe {
+        require(query.trim().length in 2..64) { "search term" }
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val reply = requestAsync(profile.origin, "/api/search?q=$encoded", session)
+        when (reply.status) {
+            200 -> DataResult.Ready(parseServerSearch(Json.parseToJsonElement(reply.body).jsonObject))
+            400 -> DataResult.Failed(runCatching {
+                Json.parseToJsonElement(reply.body).jsonObject["error"]?.jsonPrimitive?.content
+            }.getOrNull() ?: "Enter a longer search term.")
+            401 -> DataResult.SignInRequired
+            403 -> DataResult.Failed("Server search unavailable. Showing local matches.")
+            404, 501 -> DataResult.PairingUnavailable
+            else -> DataResult.Failed("Search is unavailable on this server (${reply.status}).")
         }
     }
 
@@ -293,9 +399,10 @@ class PanelApi(private val client: OkHttpClient = OkHttpClient.Builder()
             in 300..399 -> DataResult.SignInRequired
             401 -> DataResult.SignInRequired
             403 -> DataResult.Failed(if (session()?.scope == "monitoring:read")
-                "This monitoring connection does not have permission for that file operation. Approve administration access on Windows to use file transfers."
-                else "This server did not allow that file operation for this connection.")
+                "The Windows owner can allow monitoring downloads. Uploads require administration."
+                else "Windows denied access. Check its file-transfer permissions.", accessDenied = true)
             404, 501 -> DataResult.PairingUnavailable
+            503 -> DataResult.Failed("The file service is temporarily unavailable.")
             409 -> DataResult.Failed("The file or transfer changed. Refresh its status and try again.")
             412, 416 -> DataResult.Failed("The server file changed. Refresh the folder and start a fresh download.")
             413 -> DataResult.Failed("The file exceeds the server's transfer limit.")

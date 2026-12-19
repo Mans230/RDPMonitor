@@ -52,10 +52,12 @@ class MotionInteractionTest {
         ui.setContent { RdpTheme { FunctionDock(selected, destination,
             { selected = null; destination = Destination.Overview },
             { selected = it; destination = Destination.More },
-            { selected = null; destination = Destination.More }) } }
+            { selected = null; destination = Destination.More },
+            activity = { selected = null; destination = Destination.Activity },
+            bandwidth = { selected = null; destination = Destination.Bandwidth }) } }
         val start = ui.onNodeWithTag("dock-indicator").fetchSemanticsNode().boundsInRoot.left
         ui.mainClock.autoAdvance = false
-        ui.onNodeWithText("Backups").performClick()
+        ui.onNodeWithText("Activity").performClick()
         ui.mainClock.advanceTimeBy(80)
         val middle = ui.onNodeWithTag("dock-indicator").fetchSemanticsNode().boundsInRoot.left
         ui.mainClock.advanceTimeBy(1000)
@@ -63,19 +65,20 @@ class MotionInteractionTest {
         check(end > start + 50f)
         check(middle > start && middle < end) { "The selection capsule must interpolate rather than jump." }
         ui.mainClock.autoAdvance = true
-        listOf("Protection", "More", "Overview", "Backups").forEach { ui.onNodeWithText(it).performClick() }
-        ui.runOnIdle { check(selected == Feature.Backups); check(destination == Destination.More) }
-        ui.onNodeWithText("Backups").assertIsSelected()
+        listOf("Bandwidth", "Manage", "Overview", "Activity").forEach { ui.onNodeWithText(it).performClick() }
+        ui.runOnIdle { check(selected == null); check(destination == Destination.Activity) }
+        ui.onNodeWithText("Activity").assertIsSelected()
     }
 
     @Test fun reducedMotionPreservesImmediateNavigation() {
-        var selected by mutableStateOf<Feature?>(null)
+        var destination by mutableStateOf(Destination.Overview)
         ui.setContent { RdpTheme { CompositionLocalProvider(LocalMotionEnabled provides false) {
-            FunctionDock(selected, Destination.Overview, { selected = null }, { selected = it }, {})
+            FunctionDock(null, destination, { destination = Destination.Overview }, {}, { destination = Destination.More },
+                bandwidth = { destination = Destination.Bandwidth })
         } } }
-        ui.onNodeWithText("Protection").performClick()
-        ui.onNodeWithText("Protection").assertIsSelected()
-        ui.runOnIdle { check(selected == Feature.Protection) }
+        ui.onNodeWithText("Bandwidth").performClick()
+        ui.onNodeWithText("Bandwidth").assertIsSelected()
+        ui.runOnIdle { check(destination == Destination.Bandwidth) }
     }
 
     @Test fun bundledLottieParsesWithoutNetworkAndHasAnAnimatedTimeline() {
