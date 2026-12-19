@@ -8,6 +8,9 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parents[1]
+# The private panel's authentication packages are optional at runtime, but a
+# pin change there is still a supply-chain change and must fail this gate.
+RUNTIME_REQUIREMENTS = ("requirements.txt", "requirements-passkey.txt")
 
 
 def requirements(path):
@@ -22,7 +25,8 @@ def requirements(path):
 
 
 def installed_closure():
-    pending = list(requirements(ROOT / "requirements.txt"))
+    pending = [requirement for name in RUNTIME_REQUIREMENTS
+               for requirement in requirements(ROOT / name)]
     versions, expanded = {}, {}
     while pending:
         requirement = pending.pop()

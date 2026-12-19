@@ -154,11 +154,11 @@ python --version
 **2. Install the dependencies.**
 
 ```console
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt -r requirements-passkey.txt
 ```
 
-This installs the monitor requirements and, through `-r backup/requirements.txt`, the
-backup engine and Telegram library.
+This installs the monitor requirements, the backup engine and Telegram library,
+and the pinned private-panel authentication dependencies.
 
 **3. Create a Telegram bot.**
 Talk to [@BotFather](https://t.me/BotFather), run `/newbot`, and copy the **bot token**.
@@ -175,7 +175,23 @@ On first launch it asks for the **bot token** and **chat ID**, writes `config.js
 and starts the monitor. Send `/start` to your bot to confirm it answers. Stop it with
 `Ctrl+C` once configured (the installer will start it properly).
 
-**5. Register the Windows tasks.**
+**5. Configure the private WebConsole (required before installing tasks).**
+
+The panel has no public login page or token login. Tailscale Serve terminates TLS on
+the server's MagicDNS name and forwards to the panel's loopback port:
+
+```console
+python webconsole\RDPWebConsole.py private-enable https://machine.tailnet.ts.net
+tailscale serve --bg http://127.0.0.1:8399
+```
+
+Replace `machine.tailnet.ts.net` with the actual MagicDNS name. Use Serve, not public
+Funnel. The task installer validates this private origin and the pinned passkey
+dependency, and preserves existing tasks instead of installing an unauthenticated
+panel. After you verify the private route, disable any old public WebConsole firewall
+rule.
+
+**6. Register the Windows tasks.**
 
 Either double-click **`install.bat`**, or run:
 
@@ -191,7 +207,7 @@ This creates **two** scheduled tasks by design:
 The split preserves user-scoped DPAPI and interactive desktop features for the monitor
 while letting VSS backups run without a signed-in user.
 
-**6. Verify.**
+**7. Verify.**
 
 ```console
 python rdp_suite.py status
@@ -203,9 +219,15 @@ Send `/test` in Telegram. To open the web panel:
 python rdp_suite.py open
 ```
 
+The first visit asks you to register a passkey. Approval is required from the primary
+owner in Telegram before that device can sign in; see
+[the private WebConsole](#the-private-webconsole).
+
 ## First-run checklist
 
 - [ ] `python rdp_suite.py status` shows the tasks registered and running.
+- [ ] The private HTTPS panel opens through Tailscale Serve and your passkey is approved.
+- [ ] The old public WebConsole firewall rule is disabled after the private route works.
 - [ ] `/test` in Telegram replies.
 - [ ] `/view` returns a live report.
 - [ ] Add yourself to the trusted list if needed: `/allow add <your-telegram-user-id>`.

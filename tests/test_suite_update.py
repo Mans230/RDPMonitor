@@ -40,6 +40,7 @@ class SuiteUpdateTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);self.manager=update.Manager(self.root,protect=False);self.manager.prepare()
         (self.root/'requirements.lock.txt').write_text('fixed==1\n')
+        (self.root/'requirements-passkey.txt').write_text('fixture\n')
 
     def test_active_claim_blocks_updates_without_crashing_on_malformed_state(self):
         control = self.root / "control"
@@ -129,6 +130,13 @@ class SuiteUpdateTests(unittest.TestCase):
 
     def test_dependency_change_requires_manual_installation(self):
         _,manifest,files=package({'requirements.lock.txt':b'changed==2'})
+        self.manager.configure(True,1)
+        with mock.patch.object(self.manager,'release',return_value=(manifest,files,'fixture')):
+            runtime=Runtime();self.manager.run(runtime)
+        self.assertEqual(runtime.stops,0);self.assertEqual(self.manager.status()['state']['phase'],'manual_required')
+
+    def test_passkey_dependency_change_requires_manual_installation(self):
+        _,manifest,files=package({'requirements-passkey.txt':b'fido2==9.9.9'})
         self.manager.configure(True,1)
         with mock.patch.object(self.manager,'release',return_value=(manifest,files,'fixture')):
             runtime=Runtime();self.manager.run(runtime)

@@ -9,6 +9,7 @@ cryptography==50.0.2
 customtkinter==6.0.0
 cycler==0.12.1
 darkdetect==0.8.0
+fido2==2.2.1
 fonttools==4.66.1
 idna==3.20
 kiwisolver==1.5.1

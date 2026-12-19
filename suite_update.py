@@ -349,7 +349,15 @@ class Manager:
                     self.state("blocked", "This release previously failed; use a manual retry or wait for another release.")
                     return
                 installed_lock = self.root / "requirements.lock.txt"
-                if not installed_lock.exists() or files["requirements.lock.txt"].replace(b"\r\n", b"\n") != installed_lock.read_bytes().replace(b"\r\n", b"\n"):
+                installed_passkeys = self.root / "requirements-passkey.txt"
+                dependency_changed = (
+                    not installed_lock.exists()
+                    or files["requirements.lock.txt"].replace(b"\r\n", b"\n")
+                    != installed_lock.read_bytes().replace(b"\r\n", b"\n")
+                    or not installed_passkeys.exists()
+                    or files["requirements-passkey.txt"].replace(b"\r\n", b"\n")
+                    != installed_passkeys.read_bytes().replace(b"\r\n", b"\n"))
+                if dependency_changed:
                     self.state("manual_required", "Dependencies changed. Install this release manually; running code was preserved.", available=manifest["commit"], release=tag)
                     return
                 self.state("available", "A validated bot + panel update is available.", available=manifest["commit"], release=tag)
