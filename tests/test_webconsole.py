@@ -85,6 +85,41 @@ class WebConsoleSecurityTests(unittest.TestCase):
         self.assertEqual(headers.get("X-Frame-Options"), "DENY")
         self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
 
+    def test_network_probe_is_authenticated_and_lightweight(self):
+        self.assertEqual(self.request("GET", "/api/network")[0], 401)
+        cookie, _ = self.login()
+        status, _, data = self.request("GET", "/api/network", headers={"Cookie": cookie})
+        self.assertEqual(status, 200)
+        self.assertIn("ts", data)
+        self.assertIn("network", data)
+        self.assertIn("status", data["network"])
+        self.assertIn("adapters", data["network"])
+        from mobile_pairing import READ_PATHS
+        self.assertIn("/api/network", READ_PATHS)
+    def test_search_is_bounded_grouped_and_requires_two_characters(self):
+        from unittest import mock
+        self.assertEqual(self.request("GET", "/api/search?q=n")[0], 401)
+        cookie, _ = self.login()
+        status, _, data = self.request("GET", "/api/search?q=n", headers={"Cookie": cookie})
+        self.assertEqual(status, 400)
+        self.assertIn("2 characters", data["error"])
+        with open(wc.AUDIT_FILE, "w", encoding="utf-8") as stream:
+            for index in range(30):
+                stream.write(json.dumps({"t": 1000 + index, "action": "login",
+                                         "detail": "needle %d" % index}) + "\n")
+        fake_processes = {"items": [{"pid": 1, "name": "needle.exe", "cpu": 1.0, "rss": 1024}],
+                          "total": 1, "truncated": False, "complete": True}
+        with mock.patch.object(wc, "search_live_processes", return_value=fake_processes):
+            status, _, data = self.request("GET", "/api/search?q=needle", headers={"Cookie": cookie})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["query"], "needle")
+        self.assertEqual(data["processes"]["items"][0]["name"], "needle.exe")
+        self.assertEqual(len(data["events"]["items"]), wc.SEARCH_LIMIT)
+        self.assertEqual(data["events"]["total"], 30)
+        self.assertTrue(data["events"]["truncated"])
+        self.assertFalse(data["files"]["available"])
+        self.assertLess(data["elapsed_ms"], 5000)
+
     def test_service_query_failures_return_503_instead_of_successful_empty_data(self):
         from unittest import mock
         cookie, _ = self.login()

@@ -22,6 +22,8 @@ UPLOAD_TTL = 30 * 60
 MAX_UPLOADS = 16
 MAX_RECORDS = 256
 PART_PREFIX = ".rdp-upload-"
+SEARCH_DEPTH = 8
+SEARCH_ENTRIES = 4000
 UNAVAILABLE = "File transfer is unavailable."
 NOT_FOUND = "File or folder not found."
 CONFLICT = "Upload conflicts with the current destination or offset."
@@ -66,6 +68,18 @@ def relative(path):
     if not isinstance(path, str) or len(path) > 2048 or path.count("/") >= 32:
         raise FilesError(400, "Invalid relative path.")
     return tuple(map(component, path.split("/"))) if path else ()
+
+
+def _search_rank(name, term):
+    """Exact, then prefix, then substring; None when the name does not match."""
+    value = name.lower()
+    if value == term:
+        return 0
+    if value.startswith(term):
+        return 1
+    if term in value:
+        return 2
+    return None
 
 
 def check_root(root):
@@ -288,6 +302,59 @@ class MobileFiles:
                     continue
             return {"entries": entries,
                     "next_cursor": page[PAGE_SIZE - 1].name if len(page) > PAGE_SIZE else None}
+
+    def search(self, term, limit=20, deadline_seconds=2.0, max_entries=SEARCH_ENTRIES,
+               max_depth=SEARCH_DEPTH):
+        """Bounded filename search inside the dedicated transfer root.
+
+        Only ordinary files and folders are visited; reparse points are skipped so a
+        search can never leave the approved root. The walk stops at the entry cap or
+        the deadline, and the caller is told that the result may be incomplete.
+        """
+        needle = " ".join(str(term).split()).lower()[:64]
+        if len(needle) < 2 or limit < 1:
+            return {"items": [], "total": 0, "truncated": False}
+        limit = min(int(limit), 50)
+        deadline = time.monotonic() + max(0.1, min(10.0, float(deadline_seconds)))
+        matches = []
+        scanned = 0
+        stopped = False
+        with self._folder() as (root, _, _):
+            def walk(folder, parts, depth):
+                nonlocal scanned, stopped
+                try:
+                    children = os.scandir(folder)
+                except OSError:
+                    return
+                with children:
+                    for child in children:
+                        scanned += 1
+                        if scanned > max_entries or time.monotonic() > deadline:
+                            stopped = True
+                            return
+                        try:
+                            component(child.name)
+                            directory = child.is_dir(follow_symlinks=False)
+                            info = child.stat(follow_symlinks=False)
+                            if child.is_symlink() or getattr(info, "st_file_attributes", 0) & REPARSE_POINT:
+                                continue
+                        except (OSError, FilesError):
+                            continue
+                        path = "/".join((*parts, child.name))
+                        rank = _search_rank(child.name, needle)
+                        if rank is not None:
+                            matches.append((rank, path.lower(), {
+                                "name": child.name, "path": path, "folder": directory,
+                                "size": None if directory else info.st_size}))
+                        if directory and depth < max_depth:
+                            walk(child.path, (*parts, child.name), depth + 1)
+                            if stopped:
+                                return
+            walk(root, (), 0)
+        matches.sort(key=lambda item: (item[0], item[1]))
+        total = len(matches)
+        return {"items": [item[2] for item in matches[:limit]], "total": total,
+                "truncated": stopped or total > limit}
 
     @contextmanager
     def download(self, root, path):

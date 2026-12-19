@@ -21,12 +21,13 @@ from http.cookies import SimpleCookie
 from action_policy import CONFIRMED_ACTIONS, audit_action, confirmation_arguments, requires_confirmation
 from app_icons import get_icon
 from app_history import AppHistory, MAX_APPS, MAX_SAMPLE_AGE, app_from_query
-from proxy_security import serve_context, ProxyRejected
-from mobile_pairing import Pairings, PairingError, READ_PATHS, MANAGE_PATHS
+from mobile_pairing import Pairings, PairingError, READ_PATHS, MANAGE_PATHS, invitation_handoff
 import mobile_files
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(BASE_DIR))
+from proxy_security import serve_context, ProxyRejected
+from private_panel import validated_url
 from audit_store import append_event, read_events, summarize
 from bandwidth import adapter_rates, NetworkHistory
 # Default to the suite root (parent of this webconsole folder) instead of a
@@ -306,11 +307,297 @@ def audit(action, detail=""):
     print("[audit] %s %s" % (action, detail))
 
 
+# ---------------------------------------------------------------- search
+SEARCH_LIMIT = 20
+SEARCH_MIN_CHARS = 2
+SEARCH_MAX_CHARS = 64
+SEARCH_PROCESS_DEADLINE = 2.5
+SEARCH_FILE_DEADLINE = 2.0
+SEARCH_EVENT_SCAN_LINES = 2000
+
+
+def clean_search_term(raw):
+    """One bounded term: whitespace collapsed, at most 64 characters, or empty."""
+    if not isinstance(raw, str):
+        return ""
+    return " ".join(raw.split())[:SEARCH_MAX_CHARS]
+
+
+def search_rank(text, term):
+    """0 exact, 1 prefix, 2 substring, None otherwise. Case-insensitive."""
+    value = str(text or "").strip().lower()
+    needle = str(term or "").strip().lower()
+    if not needle:
+        return None
+    if value == needle:
+        return 0
+    if value.startswith(needle):
+        return 1
+    if needle in value:
+        return 2
+    return None
+
+
+def _best_rank(term, *values):
+    ranks = [rank for rank in (search_rank(value, term) for value in values) if rank is not None]
+    return min(ranks) if ranks else None
+
+
+def search_process_rows(rows, term, limit=SEARCH_LIMIT):
+    """Rank process readings; exact names first, then prefix, then substring, then CPU."""
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "")
+        rank = search_rank(name, term)
+        if rank is None:
+            rank = search_rank(row.get("pid"), term)
+        if rank is None:
+            continue
+        try:
+            cpu = float(row.get("cpu") or 0.0)
+        except (TypeError, ValueError):
+            cpu = 0.0
+        found.append((rank, len(name), -cpu, name.lower(), row))
+    found.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    total = len(found)
+    return {"items": [dict(item[4]) for item in found[:limit]], "total": total,
+            "truncated": total > limit}
+
+
+def search_app_rows(rows, term, limit=SEARCH_LIMIT):
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("app") or "")
+        rank = search_rank(name, term)
+        if rank is None:
+            continue
+        try:
+            cpu = float(row.get("cpu") or 0.0)
+        except (TypeError, ValueError):
+            cpu = 0.0
+        found.append((rank, len(name), -cpu, name.lower(), row))
+    found.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    total = len(found)
+    return {"items": [dict(item[4]) for item in found[:limit]], "total": total,
+            "truncated": total > limit}
+
+
+def search_event_rows(rows, term, limit=SEARCH_LIMIT):
+    """Newest-first within a rank so a recent matching event is never buried."""
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        action = str(row.get("action") or "")
+        detail = str(row.get("detail") or "")
+        actor = str(row.get("actor") or "")
+        rank = _best_rank(term, action, detail, actor)
+        if rank is None:
+            continue
+        try:
+            at = float(row.get("t") or 0.0)
+        except (TypeError, ValueError):
+            at = 0.0
+        found.append((rank, -at, action.lower(), row))
+    found.sort(key=lambda item: (item[0], item[1], item[2]))
+    total = len(found)
+    return {"items": [dict(item[3]) for item in found[:limit]], "total": total,
+            "truncated": total > limit}
+
+
+def read_audit_tail(limit=SEARCH_EVENT_SCAN_LINES):
+    """The newest bounded slice of the activity journal and whether older lines exist.
+
+    A torn final line is ignored. The second value stays true when the journal has
+    more lines than the scan window, so a bounded search never reads as complete.
+    """
+    try:
+        with open(AUDIT_FILE, encoding="utf-8") as stream:
+            lines = collections.deque(stream, maxlen=limit + 1)
+    except OSError:
+        return [], False
+    older = len(lines) > limit
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+            if isinstance(record, dict):
+                records.append(record)
+        except (ValueError, TypeError):
+            continue
+    return records[-limit:], older
+
+
+def search_live_processes(term, limit=SEARCH_LIMIT, deadline=None):
+    """Search every running process, not only the top-40 CPU sample.
+
+    The walk is bounded by a deadline and returns truncated=True whenever it
+    stopped before visiting every process, so an incomplete result never reads
+    as a complete one.
+    """
+    started = time.monotonic()
+    deadline = deadline if deadline is not None else started + SEARCH_PROCESS_DEADLINE
+    now = time.time()
+    rows = []
+    complete = True
+    for process in psutil.process_iter(["pid", "name", "memory_info", "cpu_times", "create_time"]):
+        if time.monotonic() > deadline:
+            complete = False
+            break
+        try:
+            info = process.info
+            name = str(info.get("name") or "?")
+            rank = _best_rank(term, name, str(process.pid))
+            if rank is None:
+                continue
+            cpu = 0.0
+            cpu_times = info.get("cpu_times")
+            previous = proc_cpu_prev.get(process.pid)
+            if cpu_times is not None and previous and now > previous[1]:
+                current = (cpu_times.user or 0) + (cpu_times.system or 0)
+                if (info.get("create_time") == previous[2]
+                        and now - previous[1] <= MAX_SAMPLE_AGE and current >= previous[0]):
+                    cpu = max(0.0, (current - previous[0]) / (now - previous[1]) * 100.0)
+            memory = info.get("memory_info")
+            rows.append((rank, -cpu, name.lower(), {
+                "pid": process.pid, "name": name, "cpu": round(cpu, 1),
+                "rss": getattr(memory, "rss", None)}))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    rows.sort(key=lambda item: (item[0], item[1], item[2]))
+    total = len(rows)
+    return {"items": [item[3] for item in rows[:limit]], "total": total,
+            "truncated": not complete or total > limit, "complete": complete}
+
+
+def _can_read_activity(session):
+    return (session.get("actor") == "owner"
+            and (not session.get("mobile") or session.get("mobile_scope") == "administration"))
+
+
+def search_activity(term, session, limit=SEARCH_LIMIT):
+    if not _can_read_activity(session):
+        return {"items": [], "total": 0, "truncated": False, "available": False,
+                "error": "Recorded activity needs an administration connection for this server."}
+    records, older = read_audit_tail()
+    result = search_event_rows(records, term, limit)
+    return {**result, "truncated": result["truncated"] or older, "available": True}
+
+
+def search_transfer_files(term, session, limit=SEARCH_LIMIT):
+    try:
+        mobile_files.access(session, True)
+    except mobile_files.FilesError as exc:
+        return {"items": [], "total": 0, "truncated": False, "available": False,
+                "error": str(exc)}
+    if STATE.get("mobile_files_enabled") is not True or not passkey_mode():
+        return {"items": [], "total": 0, "truncated": False, "available": False,
+                "error": "File search needs the transfer folder enabled on the server."}
+    try:
+        return {**_mobile_files.search(term, limit=limit, deadline_seconds=SEARCH_FILE_DEADLINE),
+                "available": True}
+    except mobile_files.FilesError as exc:
+        return {"items": [], "total": 0, "truncated": False, "available": False,
+                "error": str(exc)}
+    except OSError:
+        return {"items": [], "total": 0, "truncated": False, "available": False,
+                "error": "The transfer folder could not be read."}
+
+
+def _search_group(work, unavailable):
+    try:
+        return work()
+    except Exception as exc:
+        return {"items": [], "total": 0, "truncated": False, "available": False,
+                "error": unavailable % type(exc).__name__}
+
+
+def search_snapshot(term, session, limit=SEARCH_LIMIT):
+    """The one bounded search payload: processes, app groups, transfer files, activity."""
+    started = time.monotonic()
+    with _lock:
+        apps = list(LIVE.get("apps") or ())
+    payload = {
+        "query": term, "limit": limit,
+        "processes": _search_group(lambda: search_live_processes(term, limit),
+                                   "Process search failed (%s)."),
+        "apps": _search_group(lambda: search_app_rows(apps, term, limit),
+                              "Application search failed (%s)."),
+        "files": _search_group(lambda: search_transfer_files(term, session, limit),
+                               "File search failed (%s)."),
+        "events": _search_group(lambda: search_activity(term, session, limit),
+                                "Activity search failed (%s)."),
+    }
+    payload["elapsed_ms"] = round((time.monotonic() - started) * 1000, 1)
+    return payload
+
+
 # ---------------------------------------------------------------- RDPMonitor integration
 def rdpm_config(): return load_json(os.path.join(RDPDIR, "config.json"), {}) or {}
 def rdpm_blocked(): return load_json(os.path.join(RDPDIR, "blocked.json"), {}) or {}
 def rdpm_traffic(): return load_json(os.path.join(RDPDIR, "traffic.json"), {}) or {}
 def rdpm_history(): return load_json(os.path.join(RDPDIR, "history.json"), []) or []
+
+
+# Alert thresholds live in RDPMonitor's own config.json; this projection only
+# reads them. Nothing here writes config or imports rdp_monitor (import-time
+# side effects prohibited): a missing or malformed required threshold fails
+# closed and the endpoint answers 503.
+_POLICY_KEYS = (
+    ("cpu", "cpu_alert_threshold", 100.0),
+    ("ram", "ram_alert_threshold", 100.0),
+    ("danger", "danger_threshold", 100.0),
+    ("critical", "critical_threshold", 100.0),
+    ("disk", "disk_threshold", 99.0),
+)
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def _policy_number(cfg, config_key, upper):
+    """Required threshold: a finite number within the monitor's sane range."""
+    value = _finite_number(cfg.get(config_key))
+    if value is None or not 0.0 < value <= upper:
+        raise ValueError("policy %s missing or malformed" % config_key)
+    return value
+
+
+def alert_status_projection(snapshot):
+    """Project only phone-readable policy and measurements. Invalid policy raises ValueError."""
+    cfg = rdpm_config()
+    if not isinstance(cfg, dict):
+        raise ValueError("invalid alert policy")
+    policy = {name: _policy_number(cfg, key, upper) for name, key, upper in _POLICY_KEYS}
+    now = time.time()
+    ts = snapshot.get("ts")
+    ts = int(ts) if isinstance(ts, (int, float)) and ts > 0 else 0
+    cpu = _finite_number((snapshot.get("cpu") or {}).get("pct"))
+    ram = _finite_number((snapshot.get("ram") or {}).get("pct"))
+    disks = {}
+    for d in snapshot.get("disks") or []:
+        if not isinstance(d, dict) or not d.get("mount"):
+            continue
+        pct = _finite_number(d.get("pct"))
+        if pct is not None:
+            disks[str(d["mount"])] = pct
+    # The monitor accepts numeric strings for this Unix timestamp.
+    muted_until = float(cfg.get("muted_until", 0) or 0)
+    if _finite_number(muted_until) is None:
+        raise ValueError("invalid mute deadline")
+    return {"version": 1, "now": int(now), "ts": ts,
+            "cpu": cpu, "ram": ram, "disks": disks, "policy": policy,
+            "muted": bool(muted_until > now)}
 
 
 @contextlib.contextmanager
@@ -390,6 +677,327 @@ def get_rdp_ips():
     return sorted(ips)
 
 
+# ---------------------------------------------------------------- disk monitoring
+DISK_CACHE_SECONDS = 10.0
+DISK_USAGE_MAX_ENTRIES = 40000
+DISK_USAGE_MAX_DEPTH = 4
+DISK_USAGE_DEADLINE_SECONDS = 3.0
+DISK_USAGE_CHILDREN = 60
+DISK_USAGE_CACHE_ENTRIES = 16
+DISK_PROCESS_SCAN_LIMIT = 300
+DISK_PROCESS_ROWS = 120
+_disk_usage_cache = {}
+_disk_usage_cache_lock = threading.Lock()
+_disk_usage_scan_lock = threading.Lock()
+_disk_process_cache = {"at": 0.0, "payload": None}
+_disk_process_lock = threading.Lock()
+_disk_policy_cache = {"at": 0.0, "value": None}
+_disk_policy_lock = threading.Lock()
+
+
+class DiskUsageError(ValueError):
+    """A folder request that cannot be served (outside the volumes, missing, malformed)."""
+
+
+def _counter_delta(cur, prev, key):
+    """A non-negative counter delta, or None when the counter is missing or moved backwards."""
+    a, b = cur.get(key), prev.get(key)
+    if isinstance(a, bool) or isinstance(b, bool): return None
+    if not isinstance(a, (int, float)) or not isinstance(b, (int, float)): return None
+    delta = float(a) - float(b)
+    if delta != delta or delta < 0 or delta == float("inf"): return None
+    return delta
+
+
+def disk_rate_row(cur, prev, seconds):
+    """Measured per-device rates from two counter readings, or None when bytes are unusable.
+
+    IOPS stay None when a platform omits operation counts and latency stays None when it omits
+    service times. Callers must present those as unavailable instead of a measured zero.
+    """
+    if not isinstance(seconds, (int, float)) or seconds <= 0: return None
+    read_bytes = _counter_delta(cur, prev, "read_bytes")
+    write_bytes = _counter_delta(cur, prev, "write_bytes")
+    if read_bytes is None or write_bytes is None: return None
+    row = {"read_bps": round(read_bytes / seconds, 1), "write_bps": round(write_bytes / seconds, 1),
+           "read_iops": None, "write_iops": None, "latency_ms": None}
+    read_ops = _counter_delta(cur, prev, "read_count")
+    write_ops = _counter_delta(cur, prev, "write_count")
+    if read_ops is not None and write_ops is not None:
+        row["read_iops"] = round(read_ops / seconds, 2)
+        row["write_iops"] = round(write_ops / seconds, 2)
+        read_ms = _counter_delta(cur, prev, "read_time")
+        write_ms = _counter_delta(cur, prev, "write_time")
+        operations = read_ops + write_ops
+        if operations > 0 and read_ms is not None and write_ms is not None:
+            row["latency_ms"] = round((read_ms + write_ms) / operations, 3)
+    return row
+
+
+def disk_threshold_policy():
+    """The monitor's disk alert threshold, re-read at most once per cache window.
+
+    RDPMonitor clamps disk_threshold to 10..99. A missing or malformed value falls back to the
+    documented monitor default (90) and is labelled, never silently treated as healthy.
+    """
+    now = time.monotonic()
+    with _disk_policy_lock:
+        cached = _disk_policy_cache["value"]
+        if cached is not None and now - _disk_policy_cache["at"] < DISK_CACHE_SECONDS:
+            return dict(cached)
+    cfg = rdpm_config()
+    value = _finite_number(cfg.get("disk_threshold")) if isinstance(cfg, dict) else None
+    payload = ({"threshold_pct": value, "source": "configured"} if value is not None and 10 <= value <= 99
+               else {"threshold_pct": 90.0, "source": "monitor-default"})
+    with _disk_policy_lock:
+        _disk_policy_cache.update(at=now, value=payload)
+    return dict(payload)
+
+
+def _disk_mounts():
+    with _lock:
+        disks = [dict(d) for d in (LIVE.get("disks") or []) if isinstance(d, dict)]
+    if not disks:
+        try:
+            disks = [{"mount": p.mountpoint, "device": p.device, "fstype": p.fstype}
+                     for p in psutil.disk_partitions(all=False)]
+        except Exception:
+            disks = []
+    roots = []
+    for disk in disks:
+        root = disk.get("mount") or disk.get("device")
+        if isinstance(root, str) and root: roots.append(root)
+    return roots
+
+
+def _normal_path(path):
+    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+
+
+def _inside_volumes(path, roots):
+    target = _normal_path(path)
+    for root in roots:
+        base = _normal_path(root)
+        if target == base or target.startswith(base.rstrip("\\/") + os.sep):
+            return True
+    return False
+
+
+def _linked_directory(entry):
+    """True for a symlink or junction: listed for honesty, never traversed (no loops or escapes)."""
+    try:
+        if entry.is_symlink(): return True
+        is_junction = getattr(entry, "is_junction", None)
+        return bool(is_junction is not None and is_junction())
+    except OSError:
+        return True
+
+
+class _DiskBudget:
+    """One shared entry/deadline budget for a whole folder scan."""
+
+    def __init__(self, max_entries, deadline_seconds):
+        self.max_entries = max_entries
+        self.deadline = time.monotonic() + deadline_seconds
+        self.remaining = max_entries
+        self.scanned = 0
+        self.truncated = False
+        self.depth_limited = False
+
+    def spend(self):
+        if self.remaining <= 0 or time.monotonic() > self.deadline:
+            self.truncated = True
+            return False
+        self.remaining -= 1
+        self.scanned += 1
+        return True
+
+
+def _scan_folder(path, budget, depth):
+    """(size_bytes, complete, denied_entries) for a directory, bounded by the shared budget."""
+    if depth > DISK_USAGE_MAX_DEPTH:
+        budget.depth_limited = True
+        return 0, False, 0
+    size, complete, denied = 0, True, 0
+    try:
+        iterator = os.scandir(path)
+    except OSError:
+        return 0, False, 1
+    try:
+        with iterator:
+            for entry in iterator:
+                if not budget.spend():
+                    complete = False
+                    break
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if _linked_directory(entry): continue
+                        child_size, child_complete, child_denied = _scan_folder(entry.path, budget, depth + 1)
+                        size += child_size
+                        denied += child_denied
+                        if not child_complete: complete = False
+                    elif entry.is_file(follow_symlinks=False):
+                        size += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    denied += 1
+                    complete = False
+    except OSError:
+        denied += 1
+        complete = False
+    return size, complete and denied == 0, denied
+
+
+def _scan_usage(path, started):
+    budget = _DiskBudget(DISK_USAGE_MAX_ENTRIES, DISK_USAGE_DEADLINE_SECONDS)
+    limits = {"max_entries": DISK_USAGE_MAX_ENTRIES, "max_depth": DISK_USAGE_MAX_DEPTH,
+              "deadline_seconds": DISK_USAGE_DEADLINE_SECONDS}
+    try:
+        iterator = os.scandir(path)
+    except OSError:
+        return {"path": path, "name": os.path.basename(path.rstrip("\\/")) or path,
+                "ts": time.time(), "readable": False, "total_bytes": None, "complete": False,
+                "truncated": False, "depth_limited": False, "denied": 1, "scanned_entries": 0,
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+                "limits": limits, "cache_seconds": DISK_CACHE_SECONDS,
+                "children": [], "children_total": 0, "children_truncated": 0}
+    children, total, denied_total, complete = [], 0, 0, True
+    with iterator:
+        for entry in iterator:
+            if not budget.spend():
+                complete = False
+                break
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if _linked_directory(entry):
+                        children.append({"path": entry.path, "name": entry.name, "kind": "dir",
+                                         "size_bytes": None, "complete": False, "denied": 0, "linked": True})
+                        complete = False
+                        continue
+                    size, child_complete, denied = _scan_folder(entry.path, budget, 1)
+                    total += size
+                    denied_total += denied
+                    if not child_complete: complete = False
+                    children.append({"path": entry.path, "name": entry.name, "kind": "dir",
+                                     "size_bytes": size, "complete": child_complete, "denied": denied,
+                                     "linked": False})
+                elif entry.is_file(follow_symlinks=False):
+                    size = entry.stat(follow_symlinks=False).st_size
+                    total += size
+                    children.append({"path": entry.path, "name": entry.name, "kind": "file",
+                                     "size_bytes": size, "complete": True, "denied": 0, "linked": False})
+                else:
+                    children.append({"path": entry.path, "name": entry.name, "kind": "other",
+                                     "size_bytes": None, "complete": False, "denied": 0, "linked": False})
+                    complete = False
+            except OSError:
+                denied_total += 1
+                complete = False
+                children.append({"path": entry.path, "name": entry.name, "kind": "other",
+                                 "size_bytes": None, "complete": False, "denied": 1, "linked": False})
+    children.sort(key=lambda row: (row["size_bytes"] is None, -(row["size_bytes"] or 0), row["name"].lower()))
+    dropped = max(0, len(children) - DISK_USAGE_CHILDREN)
+    return {"path": path, "name": os.path.basename(path.rstrip("\\/")) or path,
+            "ts": time.time(), "readable": True, "total_bytes": total,
+            "complete": complete and not budget.truncated and not budget.depth_limited,
+            "truncated": budget.truncated, "depth_limited": budget.depth_limited,
+            "denied": denied_total, "scanned_entries": budget.scanned,
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
+            "limits": limits, "cache_seconds": DISK_CACHE_SECONDS,
+            "children": children[:DISK_USAGE_CHILDREN],
+            "children_total": len(children), "children_truncated": dropped}
+
+
+def disk_usage_report(path):
+    """Bounded one-folder report with recursive sizes for its immediate children.
+
+    The scan never follows links/junctions, never leaves the monitored volumes, and stops at the
+    entry, depth and deadline limits. Incomplete sizes are labelled instead of presented as exact.
+    """
+    if not isinstance(path, str) or not path.strip() or "\x00" in path:
+        raise DiskUsageError("Choose a folder to inspect.")
+    if not os.path.isabs(path):
+        raise DiskUsageError("The folder path must be absolute.")
+    path = os.path.realpath(os.path.abspath(path))
+    roots = _disk_mounts()
+    if not roots:
+        raise DiskUsageError("No disk volumes are currently reported by the server.")
+    if not _inside_volumes(path, roots):
+        raise DiskUsageError("That folder is outside the monitored disk volumes.")
+    if not os.path.isdir(path):
+        raise DiskUsageError("That folder does not exist on this server.")
+    key = _normal_path(path)
+    with _disk_usage_cache_lock:
+        cached = _disk_usage_cache.get(key)
+        if cached and time.monotonic() - cached[0] <= DISK_CACHE_SECONDS:
+            return cached[1]
+    with _disk_usage_scan_lock:
+        with _disk_usage_cache_lock:
+            cached = _disk_usage_cache.get(key)
+            if cached and time.monotonic() - cached[0] <= DISK_CACHE_SECONDS:
+                return cached[1]
+        payload = _scan_usage(path, time.monotonic())
+        with _disk_usage_cache_lock:
+            _disk_usage_cache[key] = (time.monotonic(), payload)
+            if len(_disk_usage_cache) > DISK_USAGE_CACHE_ENTRIES:
+                oldest = sorted(_disk_usage_cache, key=lambda item: _disk_usage_cache[item][0])
+                for stale in oldest[:len(_disk_usage_cache) - DISK_USAGE_CACHE_ENTRIES]:
+                    _disk_usage_cache.pop(stale, None)
+        return payload
+
+
+def disk_process_working_dirs():
+    """Working directories psutil can report for up to 300 processes, briefly cached.
+
+    A cwd the platform or permissions do not expose is returned as null with a status; it is
+    never guessed from the executable path or the process name.
+    """
+    with _disk_process_lock:
+        cached = _disk_process_cache["payload"]
+        if cached is not None and time.monotonic() - _disk_process_cache["at"] <= DISK_CACHE_SECONDS:
+            return cached
+    try:
+        processes = list(psutil.process_iter(["pid", "name", "username", "memory_info"]))
+    except Exception as exc:
+        raise RuntimeError("Process working directories are unavailable.") from exc
+    candidates = []
+    for process in processes:
+        try:
+            info = process.info
+            pid = info.get("pid")
+            if not isinstance(pid, int) or pid <= 0: continue
+            candidates.append((getattr(info.get("memory_info"), "rss", None) or 0, pid, process, info))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    candidates.sort(key=lambda row: -row[0])
+    rows, denied, unknown = [], 0, 0
+    for _memory, pid, process, info in candidates[:DISK_PROCESS_SCAN_LIMIT]:
+        cwd, status = None, "ok"
+        try:
+            cwd = process.cwd()
+        except psutil.AccessDenied:
+            status = "denied"
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            status = "unknown"
+        except Exception:
+            status = "unknown"
+        if not isinstance(cwd, str) or not cwd:
+            cwd = None
+            if status == "ok": status = "unknown"
+        if status == "denied": denied += 1
+        elif status == "unknown": unknown += 1
+        rows.append({"pid": pid, "name": str(info.get("name") or "Unavailable"),
+                     "user": str(info.get("username") or ""), "cwd": cwd, "cwd_status": status})
+    truncated = len(candidates) > DISK_PROCESS_SCAN_LIMIT or len(rows) > DISK_PROCESS_ROWS
+    status = "partial" if (denied or unknown or truncated) else "ok"
+    payload = {"ts": time.time(), "status": status, "scanned": len(candidates),
+               "attempted": len(rows), "returned": min(len(rows), DISK_PROCESS_ROWS),
+               "scan_limit": DISK_PROCESS_SCAN_LIMIT, "denied": denied, "unknown": unknown,
+               "truncated": truncated, "cache_seconds": DISK_CACHE_SECONDS, "items": rows[:DISK_PROCESS_ROWS]}
+    with _disk_process_lock:
+        _disk_process_cache.update(at=time.monotonic(), payload=payload)
+    return payload
+
+
 # ---------------------------------------------------------------- live sampler
 _lock = threading.Lock()
 LIVE = {}
@@ -421,10 +1029,11 @@ def sample_once():
             except Exception: continue
             disks.append({"dev": p.device, "mount": p.mountpoint, "fstype": p.fstype,
                           "total": u.total, "used": u.used, "free": u.free, "pct": u.percent})
-        dmap = {}
+        dmap, disk_error = {}, None
         try:
             for name, c in (psutil.disk_io_counters(perdisk=True) or {}).items(): dmap[name] = c._asdict()
-        except Exception: pass
+        except Exception as exc:
+            disk_error = type(exc).__name__
 
         nics, nmap, network_error = [], {}, None
         network_wall_time, network_monotonic_time = time.time(), time.monotonic()
@@ -445,8 +1054,6 @@ def sample_once():
                              "speed": getattr(st, "speed", None) if st else None, "ips": ips})
         except Exception as exc:
             network_error = "Network counters unavailable: " + type(exc).__name__
-        NETWORK_HISTORY.observe(nmap if network_error is None else None,
-                                sampled_at=network_wall_time, monotonic_at=network_monotonic_time)
 
         apps = collections.defaultdict(lambda: {"cpu": 0.0, "ram": 0, "io_r": 0, "io_w": 0, "procs": 0, "pids": []})
         incomplete_apps = set()
@@ -500,18 +1107,49 @@ def sample_once():
                              "io_r_total": a["io_r"], "io_w_total": a["io_w"], "pids": a["pids"]})
         app_list.sort(key=lambda x: -(x["cpu"] + x["ram"] / 1048576))
 
-        net_rate, disk_rate = {}, {}
+        net_rate, disk_rate, disk_io = {}, {}, {
+            "status": "warming_up", "read_bps": None, "write_bps": None,
+            "read_iops": None, "write_iops": None, "latency_ms": None,
+            "devices": [], "detail": None}
         dt = now - prev_t if prev_t else 0
         if network_error is None:
             net_dt = now - _prev["net_t"] if _prev.get("net_t") is not None else 0
             net_rate = adapter_rates(_prev["net"], nmap, net_dt)
             _prev["net"], _prev["net_t"] = nmap, now
+        skipped_devices = []
         for name, cur in dmap.items():
             pv = _prev["disk"].get(name)
-            if pv and dt > 0:
-                disk_rate[name] = {"r": max(0, (cur["read_bytes"] - pv["read_bytes"]) / dt),
-                                   "w": max(0, (cur["write_bytes"] - pv["write_bytes"]) / dt)}
+            if not pv or dt <= 0: continue
+            row = disk_rate_row(cur, pv, dt)
+            if row is None:
+                skipped_devices.append(name)
+                continue
+            disk_rate[name] = {"r": row["read_bps"], "w": row["write_bps"]}
+            disk_io["devices"].append(dict(device=name, **row))
         _prev["disk"] = dmap
+        if disk_error is not None:
+            disk_io.update(status="unavailable", detail="Disk I/O counters are unavailable (%s)." % disk_error)
+        elif not dmap:
+            disk_io.update(status="unavailable", detail="No disk performance counters were reported.")
+        elif disk_io["devices"]:
+            disk_io["status"] = "measured"
+            for key in ("read_bps", "write_bps", "read_iops", "write_iops"):
+                values = [row[key] for row in disk_io["devices"] if row.get(key) is not None]
+                disk_io[key] = round(sum(values), 1) if values else None
+            timed = [row for row in disk_io["devices"]
+                     if row.get("latency_ms") is not None and (row.get("read_iops") or row.get("write_iops"))]
+            if timed:
+                weight = sum((row.get("read_iops") or 0) + (row.get("write_iops") or 0) for row in timed)
+                disk_io["latency_ms"] = round(sum(row["latency_ms"] * ((row.get("read_iops") or 0) +
+                    (row.get("write_iops") or 0)) for row in timed) / weight, 3)
+            if skipped_devices:
+                disk_io["detail"] = ("Counters reset or moved backwards for %s; rates were skipped for this sample."
+                                     % ", ".join(sorted(skipped_devices)[:4]))
+        else:
+            reset = bool(skipped_devices) and prev_t is not None
+            disk_io.update(status="counter_reset" if reset else "warming_up",
+                           detail=("Disk counters reset; measuring again." if reset
+                                   else "Waiting for a second disk counter reading."))
         snap = {"ts": now, "hostname": socket.gethostname(),
                 "cpu": {"pct": cpu_pct, "per_core": per_core, "cores": psutil.cpu_count(),
                         "physical": psutil.cpu_count(logical=False), "freq": getattr(freq, "current", None),
@@ -520,7 +1158,7 @@ def sample_once():
                         "ctx": psutil.cpu_stats().ctx_switches, "irq": psutil.cpu_stats().interrupts},
                 "ram": {"total": vm.total, "used": vm.used, "avail": vm.available, "pct": vm.percent,
                         "swap_total": sm.total, "swap_used": sm.used, "swap_pct": sm.percent},
-                "disks": disks, "disk_rate": disk_rate, "nic_rate": net_rate,
+                "disks": disks, "disk_rate": disk_rate, "disk_io": disk_io, "nic_rate": net_rate,
                 "up_bps": sum(v["up"] for v in net_rate.values() if v["up"] is not None) if any(v["up"] is not None for v in net_rate.values()) else None,
                 "down_bps": sum(v["down"] for v in net_rate.values() if v["down"] is not None) if any(v["down"] is not None for v in net_rate.values()) else None,
                 "network_error": network_error,
@@ -534,7 +1172,12 @@ def sample_once():
         with _lock:
             if LIVE_RESOURCES and now <= LIVE_RESOURCES[-1]["t"]:
                 LIVE_RESOURCES.clear()
-            LIVE_RESOURCES.append({"t": now, "c": snap["cpu"]["pct"], "r": snap["ram"]["pct"]})
+            resource_point = {"t": now, "c": snap["cpu"]["pct"], "r": snap["ram"]["pct"]}
+            if disk_io["status"] == "measured":
+                for key, name in (("read_bps", "dr"), ("write_bps", "dw"),
+                                  ("read_iops", "ir"), ("write_iops", "iw")):
+                    if disk_io[key] is not None: resource_point[name] = disk_io[key]
+            LIVE_RESOURCES.append(resource_point)
             while LIVE_RESOURCES and LIVE_RESOURCES[0]["t"] < now - 300:
                 LIVE_RESOURCES.popleft()
             LIVE.clear(); LIVE.update(snap)
@@ -548,6 +1191,30 @@ def sample_once():
             APP_HISTORY.record(measured_apps, snap["cpu"]["cores"], sampled_at=now)
         except (OSError, SQLiteError):
             pass
+
+
+def network_sample_once():
+    try:
+        wall = time.time()
+        mono = time.monotonic()
+        counters = psutil.net_io_counters(pernic=True, nowrap=False) or {}
+        NETWORK_HISTORY.observe(counters, sampled_at=wall, monotonic_at=mono)
+    except Exception:
+        NETWORK_HISTORY.observe(None)
+
+
+def network_snapshot(*, since=None):
+    snap = NETWORK_HISTORY.snapshot(since=since)
+    try:
+        stats = psutil.net_if_stats() or {}
+        for row in snap.get("adapters", ()):
+            nic = stats.get(row.get("name"))
+            row["link_up"] = bool(nic.isup) if nic is not None else None
+            row["speed"] = getattr(nic, "speed", None) if nic is not None else None
+    except Exception:
+        pass
+    return snap
+
 
 def per_minute_job():
     while True:
@@ -1811,7 +2478,10 @@ class Handler(BaseHTTPRequestHandler):
                     body, origin, sess['actor'], sess['credential_hash']))
             if path == '/api/mobile/v1/invitations':
                 self._usage_context.update(actor=sess['actor'], action='mobile_invite')
-                return self._json(201, _mobile_pairings.invite(addr, sess['actor'], sess['credential_hash']))
+                invite = _mobile_pairings.invite(addr, sess['actor'], sess['credential_hash'])
+                if validated_url(STATE) == origin + '/':
+                    invite.update(invitation_handoff(invite, origin.removeprefix('https://')))
+                return self._json(201, invite)
             self._usage_context.update(actor=sess['actor'], action='mobile_consent')
             if path == '/api/mobile/v1/consent':
                 if type(body.get('approve')) is not bool:
@@ -2069,11 +2739,12 @@ class Handler(BaseHTTPRequestHandler):
                     passkey_store()
                 except Exception:
                     return self._json(503, {"ok": False, "auth": "passkey"})
-            enabled = self._mobile_enabled()
+            mobile_pairing = self._mobile_enabled()
             payload = {"ok": True, "ts": time.time(),
-                       "auth": "passkey" if passkey_mode() else "token",
-                       "mobile_pairing": enabled, "mobile_code_pairing": enabled}
-            if not enabled:
+                                    "auth": "passkey" if passkey_mode() else "token",
+                                    "mobile_pairing_supported": passkey_mode(),
+                                    "mobile_pairing": mobile_pairing, "mobile_code_pairing": mobile_pairing}
+            if not mobile_pairing:
                 payload["mobile_pairing_hint"] = MOBILE_PAIRING_HINT
             return self._json(200, payload)
         if u.path == "/api/auth/config":
@@ -2090,17 +2761,43 @@ class Handler(BaseHTTPRequestHandler):
         mobile_paths = MANAGE_PATHS if active_session.get('mobile_scope') == 'administration' else READ_PATHS
         if active_session.get('mobile') and u.path not in mobile_paths:
             return self._json(403, {'error': 'This app session has monitoring access only.'})
+        if u.path == "/api/stats" and (parse_qs(u.query).get("view") or [""])[0] == "alert-status":
+            try:
+                status = alert_status_projection(LIVE)
+            except (ValueError, TypeError, OverflowError):
+                return self._json(503, {"error": "Alert status unavailable."})
+            return self._json(200, status)
         if u.path == "/api/stats":
             with _lock:
                 s = dict(LIVE)
                 s["live_history"] = list(LIVE_RESOURCES)
-            s["network"] = NETWORK_HISTORY.snapshot()
+            s["network"] = network_snapshot()
+            s["disk_policy"] = disk_threshold_policy()
             now = time.time()
             ts = s.get("ts")
             s["sample_age"] = max(0.0, now - ts) if ts else None
             s["stale"] = s["sample_age"] is None or s["sample_age"] > SAMPLE_STALE_AFTER
             s["err"] = LAST_ERR
             return self._json(200, s)
+        if u.path == "/api/network":
+            try:
+                since = float((parse_qs(u.query).get("since") or [0])[0])
+            except ValueError:
+                since = 0
+            return self._json(200, {"ts": time.time(), "network": network_snapshot(since=since if since > 0 else None)})
+        if u.path == "/api/disk/usage":
+            path = (parse_qs(u.query).get("path") or [""])[0]
+            try:
+                return self._json(200, disk_usage_report(path))
+            except DiskUsageError as exc:
+                return self._json(400, {"error": str(exc)})
+            except Exception:
+                return self._json(503, {"error": "The disk folder scan could not be completed."})
+        if u.path == "/api/disk/processes":
+            try:
+                return self._json(200, disk_process_working_dirs())
+            except RuntimeError as exc:
+                return self._json(503, {"error": str(exc)})
         if u.path == "/api/apps/icon":
             try:
                 app = app_from_query(u.query)
@@ -2211,6 +2908,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "invalid diagnostic"})
             ok, out = panel_request("diag", {"op": op, "arg": arg[:64]}, timeout=150)
             return self._json(200 if ok else 503, {"text": out} if ok else {"error": out})
+        if u.path == "/api/search":
+            try:
+                params = parse_qs(u.query, max_num_fields=3)
+            except ValueError:
+                return self._json(400, {"error": "Invalid search query."})
+            term = clean_search_term((params.get("q") or [""])[0])
+            if len(term) < SEARCH_MIN_CHARS:
+                return self._json(400, {"error": "Enter at least %d characters to search." % SEARCH_MIN_CHARS})
+            try:
+                return self._json(200, search_snapshot(term, active_session))
+            except Exception:
+                return self._json(503, {"error": "Search could not be completed. Try again."})
         if u.path == "/api/audit":
             try:
                 with open(AUDIT_FILE, encoding="utf-8") as f:
@@ -2557,7 +3266,7 @@ def main():
             print("Private access setup failed:", str(exc))
             return 1
     if not passkey_mode():
-        print("Configure private access locally first: private-enable https://machine.tailnet.ts.net")
+        print("Configure private access locally first: private-enable https://HOST[:PORT]")
         return 1
     if passkey_mode() and sys.argv[1:2] and sys.argv[1] in (
             "token", "rotate-token", "operator-add", "remote-enable", "remote-disable",
@@ -2639,7 +3348,7 @@ def main():
     if passkey_mode():
         from private_panel import validated_url
         if BIND not in ("127.0.0.1", "::1", "localhost") or not validated_url(STATE):
-            print("Refusing to start: Passkey mode requires loopback binding and an exact Tailscale Serve origin.")
+            print("Refusing to start: Passkey mode requires loopback binding and an exact private HTTPS origin.")
             return 1
         try:
             passkey_store()
@@ -2652,6 +3361,10 @@ def main():
     if not os.path.exists(HTML_PATH):
         open(HTML_PATH, "w", encoding="utf-8").write("<h1>RDPWebConsole</h1><p>UI file missing.</p>")
     threading.Thread(target=per_minute_job, daemon=True).start()
+    def network_sampler():
+        while True:
+            network_sample_once(); time.sleep(1)
+    threading.Thread(target=network_sampler, daemon=True).start()
     def sampler():
         psutil.cpu_percent(interval=None); psutil.cpu_percent(interval=None, percpu=True)
         time.sleep(0.5)
