@@ -99,7 +99,7 @@ internal fun AddMachine(load: suspend (Boolean) -> Invitation, confirm: suspend 
                 IconButton(onClick = close, enabled = !submitting) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to My VMs")
                 }
-                PageTitle("Add a VM", "Use this command only on a Windows VM you own.")
+                PageTitle("Add server", "Run this command only on a Windows server you own.")
                 Spacer(Modifier.height(6.dp))
                 Text("1   Install on Windows", style = MaterialTheme.typography.titleMedium)
                 val active = invitation

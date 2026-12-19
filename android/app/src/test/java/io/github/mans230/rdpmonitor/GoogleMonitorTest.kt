@@ -104,7 +104,7 @@ class GoogleMonitorTest {
         ui.onNodeWithText("Continue without Google").assertDoesNotExist()
         capture("$width-google-sign-in")
         ui.onNodeWithText("Continue with Google").performClick()
-        ui.onNodeWithText("My VMs").assertIsDisplayed()
+        ui.onNodeWithText("Servers").assertIsDisplayed()
         ui.onNodeWithText("No fresh reading").assertIsDisplayed()
         capture("$width-google-machines")
         ui.onNodeWithText("Office VM").performClick()
@@ -121,7 +121,7 @@ class GoogleMonitorTest {
         ui.onNodeWithText("Disks").performScrollTo().performClick()
         ui.onNodeWithText("Capacity").assertIsDisplayed()
         ui.onNodeWithText("Back").performClick()
-        ui.onNodeWithText("My VMs").performClick()
+        ui.onNodeWithTag("switch-server").performClick()
         ui.onNodeWithText("Office VM").assertIsDisplayed()
         ui.onNodeWithText("Sign out").performClick()
         ui.onNodeWithText("Continue with Google").assertIsDisplayed()
@@ -161,12 +161,11 @@ class GoogleMonitorTest {
             ui.onNodeWithText(if (vm.id == remoteVm) "Disk alert" else "First contact").assertDoesNotExist()
             if (vm.id == remoteVm) capture("390-linked-activity")
             ui.onNodeWithText("Manage").performClick()
-            ui.onNodeWithTag("page-title-Manage").assertIsDisplayed()
+            ui.onNodeWithTag("page-title-Server tools").assertIsDisplayed()
             if (vm.id == remoteVm) capture("390-linked-manage")
             ui.onNodeWithText("Application watchdog").performScrollTo().performClick()
             ui.runOnIdle { Assert.assertEquals("${vm.id}:watchdog", toolTarget) }
-            ui.onNodeWithText("Back").performClick()
-            ui.onNodeWithText("My VMs").performClick()
+            ui.onNodeWithTag("switch-server").performClick()
         }
     }
     @Test fun commandUsesPinnedHttpsAndValidatedArguments() {

@@ -162,7 +162,7 @@ private fun toolTime(seconds: Long) = DateTimeFormatter.ofLocalizedDateTime(Form
 @Composable
 internal fun GoogleMachineTools(
     api: MonitorApi, token: String, vm: String, page: String, saver: Boolean,
-    expired: () -> Unit, back: () -> Unit
+    expired: () -> Unit, back: () -> Unit, serverName: String? = null
 ) {
     var at by rememberSaveable(vm, page) { mutableStateOf<Long?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -189,7 +189,7 @@ internal fun GoogleMachineTools(
                 response = null
                 failure = when ((e as? Rejected)?.status) {
                     401, 403 -> { expired(); null }
-                    404, 405 -> "VM tools are unavailable. Check the VM link and Windows monitor version."
+                    404, 405 -> "The bridge did not return this tool. Check that the bridge supports /google/tools."
                     else -> "Could not load these readings."
                 }
             }
@@ -210,7 +210,7 @@ internal fun GoogleMachineTools(
                         "history" -> "History & sessions"
                         "inventory" -> "Windows inventory"
                         else -> "Application watchdog"
-                    }, (data?.get("name") as? JsonPrimitive)?.contentOrNull ?: "Selected VM")
+                    }, serverName ?: (data?.get("name") as? JsonPrimitive)?.contentOrNull ?: "Connecting…")
                     if (data == null) {
                         val problem = failure
                         if (problem == null) LinearProgressIndicator(Modifier.fillMaxWidth())

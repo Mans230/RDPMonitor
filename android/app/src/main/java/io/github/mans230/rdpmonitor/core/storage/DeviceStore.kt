@@ -106,6 +106,7 @@ class DeviceStore(context: Context) {
     fun pendingUrl(): String? = get("pending-url")
     fun pendingUrl(value: String?) = put("pending-url", value)
     private fun clearGoogleData() {
+        put("current-server", null)
         clearGoogleOffline(appContext)
         clearGoogleWorkspace(appContext)
         clearGooglePush(appContext) // Includes local notification history.
@@ -131,6 +132,11 @@ class DeviceStore(context: Context) {
         if (current != expected) return@synchronized false
         saveGoogleAccess(null)
         true
+    }
+
+    internal fun currentServer(token: String) = get("current-server", "current-server:$token")
+    internal fun rememberServer(token: String, id: String) = synchronized(googleDataLock) {
+        if (googleAccess() == token) put("current-server", id, "current-server:$token")
     }
 
     internal fun googleSnapshot(token: String) = get(SNAPSHOT, "$SNAPSHOT:$token")

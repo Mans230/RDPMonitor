@@ -36,6 +36,11 @@ class MainActivity: ComponentActivity() {
     private var pendingAlertIncident: String? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
+        if (BuildConfig.GOOGLE_MONITOR && !BuildConfig.DIRECT_PHONE) {
+            screen = Source.Linked
+            setContent { RdpTheme { AppearanceShell { GoogleMonitor(null) } } }
+            return
+        }
         val restoredAlert = savedInstanceState?.getString(KEY_ALERT_PROFILE)
         if (restoredAlert != null) {
             pendingAlertProfile = restoredAlert
@@ -104,6 +109,7 @@ class MainActivity: ComponentActivity() {
         source.component?.className == AlertNotifications.OVERVIEW && source.action == AlertNotifications.OPEN
 
     private fun handleLink(source: Intent) {
+        if (BuildConfig.GOOGLE_MONITOR && !BuildConfig.DIRECT_PHONE) return
         if (BuildConfig.GOOGLE_MONITOR && source.component?.className == LINKED_MACHINES) {
             if (screen != Source.Linked && source !== intent) returnTo = screen
             screen = Source.Linked

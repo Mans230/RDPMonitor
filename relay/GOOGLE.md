@@ -1,19 +1,15 @@
 # Windows VMs linked to a personal Google account
 
-The Classic build opens the original Android app. For an existing private server, open its pairing link or choose **Paste pairing link** on **Connect your server**. Use **Administration** only when you need the original management tools and can approve the request with the owner passkey.
+In the Google build (0.19), sign in once. If you have one server it opens automatically. With several servers, choose one the first time. Tap its name at the top of any main tab to change servers or add another. Switching keeps the current tab. The app remembers the last server for this session and verifies it against the account list on launch.
 
-For Google-linked monitoring, choose **Google VMs** on **Connect your server** or **Server connections**. Sign in if prompted. The private monitor accepts the Google account previously verified for this host. Existing linked VMs appear under **My VMs**. Select a machine to view CPU, memory, uptime, session count, traffic and disks. Chart samples reset when the backend restarts. Fleet incidents and timeline events persist in the session database on upgraded hosts.
-
-Open **Workspace** to customize the dashboard, switch VMs, find incidents,
-review alerts and open the [advanced monitoring tools](ADVANCED.md). On the
-relay computer the read-only fleet viewer has an **Advanced** tab.
+Online means the bridge received a recent reading. A server stays on the account even when it is offline. **Activity** shows incidents and events when the bridge supplies them, or resource history on older bridges. **Manage** lists [advanced tools](ADVANCED.md) with data for that server. A missing health or tools endpoint does not mean the server was removed. Google monitoring requires no Tailscale connection on the phone.
 
 ## Add a Windows VM
 
-1. Tap **Add VM** and **Copy command**. Keep the command private. The command includes a one-use invitation tied to the current sign-in and expires ten minutes after it was issued.
+1. Tap **Add server** and **Copy command**. Keep the command private. The command includes a one-use invitation tied to the current sign-in and expires ten minutes after it was issued.
 2. On the new 64-bit Windows VM, open Command Prompt as administrator, paste the complete command and press Enter. It starts PowerShell, checks the HTTPS certificate and SHA-256 of the package, and extracts an isolated Python runtime. The VM needs outbound access to the monitoring host on TCP 18443. There is no inbound listener on added machines.
-3. Leave the PowerShell window open. Enter the six-digit code on the same **Add a VM** screen and choose **Confirm VM**. After confirmation, Windows registers a startup task under Local Service. Setup waits up to 30 seconds for the first accepted reading. Until then, the phone may show that no fresh reading is available.
-4. If the terminal closes, reopen **Add VM** in the same sign-in and rerun the command. The installer recovers pending confirmation or repairs the existing connection. Each invitation allows up to three downloads. Use **Get a new command** when downloads run out, the old one expires or you enter five incorrect codes. Requesting a new command cancels the previous pending invitation. Signing out cancels pending invitations when the server is reachable. The original host already appears under **My VMs** and does not need a command.
+3. Leave the PowerShell window open. Enter the six-digit code on the **Add server** screen and choose **Confirm VM**. After confirmation, Windows registers a startup task under Local Service. Setup waits up to 30 seconds for the first accepted reading. Until then, the phone may show that no fresh reading is available.
+4. If the terminal closes, reopen **Add server** in the same sign-in and rerun the command. The installer recovers pending confirmation or repairs the existing connection. Each invitation allows up to three downloads. Use **Get a new command** when downloads run out, the old one expires or you enter five incorrect codes. Requesting a new command cancels the previous pending invitation. Signing out cancels pending invitations when the server is reachable. The original Google monitoring host already appears under **Servers** for its owner and does not need a command.
 
 A new phone only needs to sign in with the same account. Read-only access is separate from the private administration panel. The app can acknowledge incidents and opt in to notifications. It has no file browser or remote commands. The host must be reachable for sign-in and readings, including readings for other machines. Each extra publisher sends aggregate metrics and its computer name over HTTPS. The server stores its association and credential hash in SQLite and keeps recent readings in memory. Online phone sign-out revokes that session. Offline sign-out clears only the local copy. Sessions expire after 30 days.
 

@@ -1,7 +1,6 @@
 package io.github.mans230.rdpmonitor
 
 import android.content.Context
-import android.os.SystemClock
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.activity.compose.BackHandler
 import io.github.mans230.rdpmonitor.ui.FunctionDock
@@ -14,7 +13,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -168,7 +170,7 @@ internal fun decodeOverview(body: String, now: Long): AppState {
 }
 
 @Composable
-internal fun GoogleMonitor(back: () -> Unit) {
+internal fun GoogleMonitor(back: (() -> Unit)?) {
     val context = LocalContext.current
     val app = context.applicationContext
     var ready by remember { mutableStateOf<Pair<MonitorApi, DeviceStore>?>(null) }
@@ -255,49 +257,56 @@ internal fun GoogleMonitor(back: () -> Unit) {
     val expired = { endSession("Session ended. Sign in with Google again.") }
     val logout = { endSession() }
     GooglePrivacyGate(session, logout) {
-        GoogleSignedIn(api, session, expired, logout, back)
+        key(session) { GoogleSignedIn(api, store, session, expired, logout) }
     }
 }
 
 @Composable
-private fun GoogleSignedIn(api: MonitorApi, session: String, expired: () -> Unit, logout: () -> Unit, back: () -> Unit) {
+private fun GoogleSignedIn(api: MonitorApi, store: DeviceStore, session: String, expired: () -> Unit, logout: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var message by remember { mutableStateOf<String?>(null) }
-    var directoryAt by remember { mutableLongStateOf(0L) }
     var directory by remember { mutableStateOf<MachineDirectory?>(null) }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var switching by remember { mutableStateOf(false) }
+    var restored by remember { mutableStateOf(false) }
     var adding by rememberSaveable { mutableStateOf(false) }
-    var showingHealth by rememberSaveable { mutableStateOf(false) }
-    var workspace by rememberSaveable { mutableStateOf(false) }
+    var showingHealth by remember { mutableStateOf(false) }
     var saver by remember { mutableStateOf(googleDataSaver(context)) }
     var refresh by remember { mutableIntStateOf(0) }
     val machine = selected
-    var page by rememberSaveable(machine) { mutableIntStateOf(0) }
-    var tool by rememberSaveable(machine) { mutableStateOf<String?>(null) }
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    var tool by remember { mutableStateOf<String?>(null) }
+    fun choose(id: String) {
+        selected = id
+        restored = true
+        switching = false
+        tool = null
+        message = null
+    }
+    LaunchedEffect(machine) {
+        if (machine != null) withContext(Dispatchers.IO) {
+            runCatching { store.rememberServer(session, machine) }
+        }
+    }
+    val label = directory?.machines?.find { it.id == machine }?.name
+    var plan by remember(machine) { mutableStateOf<GoogleHealth?>(null) }
+    plan?.let { GooglePlannerScreen(api, session, it, expired) { plan = null }; return }
     val activeTool = tool
     if (machine != null && activeTool != null) {
         BackHandler { tool = null }
         if (activeTool == "settings") GooglePolicyScreen(api, session, machine, expired) { tool = null }
-        else GoogleMachineTools(api, session, machine, activeTool, saver, expired) { tool = null }
-        return
-    }
-    if (workspace) {
-        GoogleOperations(api, session, saver, changeSaver = {
-            saver = it
-            saveGoogleDataSaver(context, it)
-        }, dashboard = { selected = it; page = 0; workspace = false; message = null },
-            expired = expired, logout = logout, back = { workspace = false })
+        else if (activeTool == "team") GoogleTeamScreen(api, session, expired) { tool = null }
+        else GoogleMachineTools(api, session, machine, activeTool, saver, expired, { tool = null }, label)
         return
     }
     if (adding) {
         key(session) {
             AddMachine(load = { api.invitation(session, it) }, confirm = {
-                selected = api.claim(session, it)
-                message = null
+                choose(api.claim(session, it))
                 page = 0
             },
-                close = { directory = null; adding = false; refresh++ },
+                close = { adding = false; refresh++ },
                 expired = expired)
         }
         return
@@ -306,9 +315,35 @@ private fun GoogleSignedIn(api: MonitorApi, session: String, expired: () -> Unit
     var state by remember(session, machine) { mutableStateOf<AppState?>(null) }
     val recent = remember(session, machine) { mutableStateMapOf<String, AppState>() }
     var activity by remember(session, machine) { mutableStateOf<GoogleHealth?>(null) }
+    var basicActivity by remember(session, machine) { mutableStateOf(false) }
+    var availableTools by remember(session, machine) { mutableStateOf<Set<String>?>(null) }
+    var toolError by remember(session, machine) { mutableStateOf<String?>(null) }
+    LaunchedEffect(machine, page, refresh, lifecycle) {
+        if (machine == null || page != 5) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                try {
+                    val result = api.extension(session, "tools", buildJsonObject { put("vm", machine) })
+                    availableTools = result.serverTools(machine)
+                    toolError = null
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    availableTools = emptySet()
+                    when ((e as? Rejected)?.status) {
+                        401, 403 -> { expired(); break }
+                        404, 405 -> {
+                            toolError = "This bridge does not provide inventory, session history or watchdog data for this server."
+                            break
+                        }
+                        else -> toolError = "Couldn’t load server tools. Tap Refresh to retry."
+                    }
+                }
+                delay(60000L)
+            }
+        }
+    }
     val openHealth = {
         state = null
-        directory = null
         message = null
         showingHealth = true
     }
@@ -318,7 +353,10 @@ private fun GoogleSignedIn(api: MonitorApi, session: String, expired: () -> Unit
             val screen = destination
             if (screen == "team") GoogleTeamScreen(api, session, expired) { destination = null }
             else if (screen != null) GooglePolicyScreen(api, session, screen, expired) { destination = null }
-            else GoogleHealthScreen(initialVm = machine, saver = saver, load = { api.health(session) },
+            else GoogleHealthScreen(initialVm = machine, saver = saver, load = {
+                val data = api.health(session)
+                if (machine == null) data else data.onlyMachine(machine)
+            },
                 manage = { destination = it }, team = { destination = "team" },
                 snooze = { id, seconds ->
                     api.extension(session, "snooze", buildJsonObject { put("id", id); put("seconds", seconds) })
@@ -329,15 +367,36 @@ private fun GoogleSignedIn(api: MonitorApi, session: String, expired: () -> Unit
         }
         return
     }
-    val openWorkspace = {
-        directory = null
-        state = null
-        message = null
-        workspace = true
+    var directoryError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(lifecycle, refresh, switching, machine) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            do {
+                try {
+                    val rows = api.machines(session)
+                    directory = rows
+                    directoryError = null
+                    if (!restored) {
+                        val last = withContext(Dispatchers.IO) { store.currentServer(session) }
+                        restored = true
+                        rows.resumeServer(last)?.let { choose(it) }
+                    } else if (machine != null && rows.machines.none { it.id == machine }) {
+                        selected = null
+                        switching = false
+                        page = 0
+                        message = null
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (e is Rejected && e.status in listOf(401, 403)) { expired(); break }
+                    directoryError = "Couldn’t refresh servers. Check your connection."
+                }
+                delay(if (saver || machine != null && !switching) 60000L else 15000L)
+            } while (isActive)
+        }
     }
     DisposableEffect(lifecycle, session, machine) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) { state = null; directory = null; recent.clear(); activity = null }
+            if (event == Lifecycle.Event.ON_STOP) { state = null; recent.clear(); activity = null }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -345,15 +404,21 @@ private fun GoogleSignedIn(api: MonitorApi, session: String, expired: () -> Unit
     val needsActivity = page == 4 || page == 5
     val overview = page == 0
     LaunchedEffect(session, lifecycle, refresh, machine, view, saver, needsActivity, overview) {
+        if (machine == null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var failures = 0
             while (isActive) {
                 try {
-                    if (machine == null) {
-                        directory = api.machines(session)
-                        directoryAt = SystemClock.elapsedRealtime()
-                    } else if (needsActivity) {
-                        activity = api.health(session).onlyMachine(machine)
+                    if (needsActivity) {
+                        if (!basicActivity) {
+                            try { activity = api.health(session).onlyMachine(machine) }
+                            catch (e: Rejected) {
+                                if (e.status !in listOf(404, 405)) throw e
+                                activity = null
+                                basicActivity = true
+                            }
+                        }
+                        if (basicActivity) state = api.read(session, machine, "history")
                     } else {
                         // Paint the small summary first. Fetch trends on the next tick
                         // or immediately when History is selected.
@@ -369,17 +434,19 @@ private fun GoogleSignedIn(api: MonitorApi, session: String, expired: () -> Unit
                     state = null
                     activity = null
                     recent.clear()
-                    directory = null
                     if (e is Rejected && (e.status == 401 || e.status == 403)) {
                         expired()
                         break
                     }
-                    if (machine != null && e is Rejected && e.status == 404) {
-                        message = "This VM is no longer linked. Return to My VMs."
-                        break
+                    if (e is Rejected && e.status in listOf(404, 405)) {
+                        message = if (needsActivity) "Activity is unavailable from this bridge. Server monitoring is still available."
+                            else "Reading unavailable. Check the server list or retry."
+                        if (!needsActivity) switching = true
+                        delay(60000L)
+                        continue
                     }
                     failures = (failures + 1).coerceAtMost(4)
-                    val problem = if (machine == null) "Couldn’t load your VMs." else "No fresh reading."
+                    val problem = if (needsActivity) "Couldn’t refresh activity." else "No fresh reading."
                     message = "$problem Retrying in ${monitorDelay(failures, saver)} seconds."
                 }
                 delay(monitorDelay(failures, saver) * 1000L)
@@ -387,11 +454,8 @@ private fun GoogleSignedIn(api: MonitorApi, session: String, expired: () -> Unit
         }
     }
     if (machine == null) {
-        MachinePicker(directory, message, onOpen = {
-            message = null
-            selected = it
-        }, retry = { refresh++ }, logout = logout, add = { adding = true }, health = openHealth, workspace = openWorkspace,
-            exit = back, offline = { GoogleOfflineSummary(session) })
+        MachinePicker(directory, directoryError, onOpen = ::choose, retry = { refresh++ }, logout = logout,
+            add = { adding = true }, offline = { GoogleOfflineSummary(session) })
     } else key(machine) {
         val candidate = if (view == "summary") state else recent[view]
         val visible by key(view, candidate?.readingsAt) {
@@ -400,18 +464,28 @@ private fun GoogleSignedIn(api: MonitorApi, session: String, expired: () -> Unit
                 if (value != null) { delay(remaining); value = null }
             }
         }
-        val name = directory?.machines?.find { it.id == machine }?.name ?: state?.snapshot?.host
-            ?: activity?.machines?.get(machine)?.name ?: "Selected VM"
+        val name = label ?: state?.snapshot?.host ?: activity?.machines?.get(machine)?.name ?: "Connecting…"
         val expiredMessage = if (!needsActivity && candidate != null && visible == null)
             "Reading expired. Waiting for the next update." else null
-        VmDashboard(visible, message ?: expiredMessage, { refresh++ }, onMachines = {
-            state = null
-            if (SystemClock.elapsedRealtime() - directoryAt >= 10000) directory = null
-            message = null
-            selected = null
-        }, logout = logout, page = page, select = { message = null; page = it }, health = openHealth,
-            workspace = openWorkspace, name = name, activity = activity, openTool = { tool = it })
+        VmDashboard(visible, message ?: expiredMessage, { basicActivity = false; refresh++ }, onMachines = { switching = true },
+            logout = logout, page = page, select = { if (monitorView(page) != monitorView(it) || (page >= 4) != (it >= 4)) message = null; page = it },
+            health = if (basicActivity) null else openHealth, basicActivity = basicActivity,
+            name = name, activity = activity, openTool = { tool = it }, tools = availableTools.orEmpty(), options = {
+                if (availableTools == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                toolError?.let { Text(it, color = Muted) }
+                activity?.let { snapshot -> DirectoryRow("Maintenance planner") { plan = snapshot } }
+                if (!basicActivity) DirectoryRow("Team access") { tool = "team" }
+                GoogleConnectionSettings(null, saver) { saver = it; saveGoogleDataSaver(context, it) }
+                GooglePrivacySettings(session)
+            })
+        if (switching) ServerSwitcher(directory, machine, directoryError, ::choose,
+            add = { switching = false; adding = true }, dismiss = { switching = false })
     }
+}
+
+internal fun JsonObject.serverTools(id: String): Set<String> {
+    require(get("vm")?.jsonPrimitive?.content == id)
+    return setOf("history", "inventory", "watchdog").filterTo(mutableSetOf()) { get(it) is JsonObject }
 }
 
 internal fun GoogleHealth.onlyMachine(id: String): GoogleHealth {
@@ -433,7 +507,7 @@ internal fun GoogleWelcome(busy: Boolean, message: String?, back: (() -> Unit)? 
         }
     }) {
         OnboardingBody(centered = true) {
-            OnboardingHeadline("Linked VMs")
+            OnboardingHeadline("RDPMonitor")
             Spacer(Modifier.height(10.dp))
             Text("Sign in once to view your machines and add a Windows VM from Command Prompt.", color = Muted)
         }
@@ -456,51 +530,60 @@ internal fun pollSeconds(failures: Int) = when (failures) {
 @Composable
 internal fun VmDashboard(state: AppState?, message: String?, retry: () -> Unit,
                              onMachines: () -> Unit = {}, logout: (() -> Unit)? = null,
-                             page: Int, select: (Int) -> Unit, health: (() -> Unit)? = null, workspace: (() -> Unit)? = null,
+                             page: Int, select: (Int) -> Unit, health: (() -> Unit)? = null,
                              name: String = state?.snapshot?.host ?: "Selected VM", activity: GoogleHealth? = null,
                              openTool: ((String) -> Unit)? = null, direct: Boolean = false,
-                             privateServers: (() -> Unit)? = null) {
+                             privateServers: (() -> Unit)? = null, basicActivity: Boolean = false,
+                             tools: Set<String> = setOf("history", "inventory", "watchdog"),
+                             options: @Composable () -> Unit = {}) {
     val switch = LocalSwitchSource.current
     val connect = privateServers ?: { switch(Source.Private) }
-    BackHandler(enabled = page != 0 || !direct) { if (page != 0) select(0) else onMachines() }
+    BackHandler(enabled = page != 0) { select(0) }
     Surface(Modifier.fillMaxSize(), color = Ground) {
         Box(Modifier.safeDrawingPadding().fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 720.dp).fillMaxSize().padding(horizontal = 18.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (page != 0) TextButton(onClick = { select(0) }) { Text("Back") }
-                    else TextButton(onClick = onMachines) { Text(if (direct) "Linked VMs" else "My VMs") }
-                    if (workspace != null) IconButton(onClick = workspace) {
-                        Icon(Icons.Outlined.Dashboard, "Workspace")
+                    if (page in 1..3 || direct && page != 0) TextButton(onClick = { select(0) }) { Text("Back") }
+                    if (direct) {
+                        if (page == 0) TextButton(onClick = onMachines) { Text("Linked VMs") }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = retry) { Text("Refresh") }
+                    } else {
+                        TextButton(onClick = onMachines, modifier = Modifier.weight(1f).testTag("switch-server")) {
+                            Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                            Icon(Icons.Outlined.KeyboardArrowDown, "Switch server")
+                        }
+                        IconButton(onClick = appearanceAction()) { Icon(Icons.Outlined.LightMode, "Appearance") }
+                        IconButton(onClick = retry) { Icon(Icons.Outlined.Refresh, "Refresh") }
                     }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = retry) { Text("Refresh") }
                 }
-                if (page in 1..3 || page == 0 && state?.snapshot == null) Text(name, style = MaterialTheme.typography.titleMedium)
+                if (direct && (page in 1..3 || page == 0 && state?.snapshot == null)) Text(name, style = MaterialTheme.typography.titleMedium)
                 key(page) {
                     Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         val sample = state?.snapshot
                         if (page == 5) {
-                            PageTitle("Manage", name)
+                            PageTitle("Server tools", "")
                             DirectoryRow("Resource history") { select(1) }
                             DirectoryRow("Disks") { select(3) }
                             if (openTool != null) {
-                                DirectoryRow("History & sessions") { openTool("history") }
-                                DirectoryRow("Windows inventory") { openTool("inventory") }
-                                DirectoryRow("Application watchdog") { openTool("watchdog") }
-                                DirectoryRow("VM settings & rules") { openTool("settings") }
+                                if ("history" in tools) DirectoryRow("History & sessions") { openTool("history") }
+                                if ("inventory" in tools) DirectoryRow("Windows inventory") { openTool("inventory") }
+                                if ("watchdog" in tools) DirectoryRow("Application watchdog") { openTool("watchdog") }
+                                if (!basicActivity) DirectoryRow("VM settings & rules") { openTool("settings") }
                             }
                             health?.let { DirectoryRow("Health & incidents", onClick = it) }
-                            workspace?.let { DirectoryRow("Fleet workspace", onClick = it) }
                             activity?.machines?.values?.singleOrNull()?.let { BackupCard(it); GoogleInsights(it.insights) }
                             if (direct) DirectoryRow("Linked VM tools", onClick = onMachines)
                             if (!direct) message?.let { Notice(it, true) }
-                            Section("Private administration", "Files, backups and remote actions require a separate passkey approval. Check the server address before continuing.") {
+                            if (direct) Section("Private administration", "Files, backups and remote actions require a separate passkey approval. Check the server address before continuing.") {
                                 OutlinedButton(onClick = connect) { Text("Private server connections") }
                             }
+                            options()
                             logout?.let { TextButton(onClick = it) { Text("Sign out") } }
                         } else if (page == 4) {
-                            PageTitle("Activity", name)
+                            PageTitle("Activity", "")
                             if (activity != null) {
                                 val vm = activity.machines.values.single()
                                 Text("${vm.contact.label} · ${vm.openCount} open incidents")
@@ -510,6 +593,12 @@ internal fun VmDashboard(state: AppState?, message: String?, retry: () -> Unit,
                                 activity.events.forEach {
                                     Section(it.title, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.at * 1000))) {}
                                 }
+                            } else if (basicActivity) {
+                                Text("Incident history is unavailable on this bridge.", color = Muted)
+                                if (sample != null) {
+                                    MetricRow("Sessions", sample.sessions?.toString() ?: "Unavailable")
+                                    ResourceHistory(sample, receivedAt = state.readingsAt)
+                                } else Text(message ?: "Waiting for a fresh reading.")
                             } else if (direct) {
                                 Text("Direct reports resource readings only. Select the corresponding linked VM for events and incidents.")
                                 OutlinedButton(onClick = onMachines) { Text("Linked VMs") }
