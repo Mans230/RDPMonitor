@@ -144,6 +144,21 @@ class MobileFilesTests(unittest.TestCase):
         self.root.rename(self.root.with_name("moved"))
         self.assertEqual(self.request("GET", "roots")[0], 404)
 
+    def test_filename_search_is_bounded_and_ranks_exact_names(self):
+        (self.root / "docs").mkdir()
+        (self.root / "docs" / "Quarterly Report.pdf").write_bytes(b"report")
+        (self.root / "report.txt").write_bytes(b"report")
+        (self.root / "unrelated.exe").write_bytes(b"binary")
+        result = self.files.search("report")
+        self.assertEqual(result["total"], 2)
+        self.assertEqual([row["path"] for row in result["items"]],
+                         ["report.txt", "docs/Quarterly Report.pdf"])
+        self.assertFalse(result["items"][0]["folder"])
+        self.assertEqual(self.files.search("REPORT", limit=1)["truncated"], True)
+        self.assertEqual(self.files.search("r")["total"], 0)
+        truncated = self.files.search("report", max_entries=2)
+        self.assertTrue(truncated["truncated"])
+
     def test_list_cursor_and_encoded_file_names(self):
         names = [f"file-{index:03}.txt" for index in range(101)] + ["plus + name.txt"]
         for name in names:

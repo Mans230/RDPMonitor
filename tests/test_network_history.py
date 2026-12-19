@@ -22,9 +22,11 @@ class NetworkHistoryTests(unittest.TestCase):
         self.assertEqual(self.snapshot(0)["status"], "warming_up")
         self.assertEqual(self.snapshot(0)["points"], [])
         self.observe(counters(30050, 20120), 2.5)
-        self.assertEqual(self.snapshot(2.5)["points"], [
+        snap = self.snapshot(2.5)
+        self.assertEqual(snap["points"], [
             {"start": 1000, "t": 1002.5, "seconds": 2.5, "down_bytes": 120, "up_bytes": 50}
         ])
+        self.assertEqual(snap["adapters"], [{"name": "eth", "up": 20.0, "down": 48.0, "reset": False}])
         self.history = NetworkHistory()
         self.observe(counters(30050, 20120), 4)
         self.assertEqual(self.snapshot(4)["points"], [])
@@ -36,6 +38,10 @@ class NetworkHistoryTests(unittest.TestCase):
         self.observe(counters(15, 21) | counters(107, 210, "vpn"), 4)
         self.assertEqual(self.snapshot(4)["status"], "measured")
         self.assertEqual([(p["up_bytes"], p["down_bytes"]) for p in self.snapshot(4)["points"]], [(0, 0), (12, 11)])
+        self.assertEqual(self.snapshot(4)["adapters"], [
+            {"name": "eth", "up": 2.5, "down": 0.5, "reset": False},
+            {"name": "vpn", "up": 3.5, "down": 5.0, "reset": False},
+        ])
 
     def test_disappearance_reset_and_bad_collection_leave_gaps(self):
         self.observe(counters(10, 20) | counters(55, 55, "vpn"), 0)
@@ -51,6 +57,13 @@ class NetworkHistoryTests(unittest.TestCase):
         self.assertEqual([p["start"] for p in self.snapshot(10)["points"]], [1004])
         self.observe(counters(101, 202), 12)
         self.assertEqual([p["start"] for p in self.snapshot(12)["points"]], [1004, 1010])
+
+    def test_snapshot_since_returns_only_new_points(self):
+        self.observe(counters(10, 20), 0)
+        self.observe(counters(14, 28), 2)
+        self.observe(counters(18, 36), 4)
+        snap = self.history.snapshot(now=1004, monotonic_now=4, since=1002)
+        self.assertEqual([point["start"] for point in snap["points"]], [1002])
 
     def test_delayed_sample_and_stale_snapshot_do_not_reuse_old_rate(self):
         self.observe(counters(10, 20), 0)
@@ -86,3 +99,33 @@ class NetworkHistoryTests(unittest.TestCase):
         self.observe(counters(500, 1000), 4)
         self.assertEqual(self.snapshot(4)["status"], "warming_up")
         self.assertEqual(self.snapshot(4)["points"], [])
+
+    def test_session_totals_only_count_measured_intervals(self):
+        self.observe(counters(100, 200), 0)
+        self.assertEqual(self.snapshot(0)["session"],
+                         {"start": 1000, "down_bytes": 0, "up_bytes": 0})
+        self.observe(counters(150, 260), 2)
+        self.assertEqual(self.snapshot(2)["session"],
+                         {"start": 1000, "down_bytes": 60, "up_bytes": 50})
+        self.observe(counters(140, 250), 4)
+        self.assertEqual(self.snapshot(4)["status"], "counter_reset")
+        self.assertEqual(self.snapshot(4)["adapters"], [{"name": "eth", "up": None, "down": None, "reset": True}])
+        self.assertEqual(self.snapshot(4)["session"],
+                         {"start": 1000, "down_bytes": 60, "up_bytes": 50})
+        self.observe(counters(180, 320), 6)
+        self.assertEqual(self.snapshot(6)["session"],
+                         {"start": 1000, "down_bytes": 130, "up_bytes": 90})
+        self.observe(counters(190, 340), 9)
+        self.assertEqual(self.snapshot(30)["status"], "stale")
+        self.assertEqual(self.snapshot(30)["session"],
+                         {"start": 1000, "down_bytes": 150, "up_bytes": 100})
+
+    def test_backwards_clock_restarts_session_totals(self):
+        self.observe(counters(10, 20), 0)
+        self.observe(counters(20, 40), 2)
+        self.observe(counters(30, 60), 4, wall=920)
+        self.assertEqual(self.snapshot(4, wall=920)["session"],
+                         {"start": 920, "down_bytes": 0, "up_bytes": 0})
+        self.observe(counters(31, 63), 6, wall=922)
+        self.assertEqual(self.snapshot(6, wall=922)["session"],
+                         {"start": 920, "down_bytes": 3, "up_bytes": 1})

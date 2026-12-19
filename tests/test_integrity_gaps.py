@@ -229,10 +229,12 @@ class ReleaseGateTests(unittest.TestCase):
             encoding="utf-8")
         self.assertTrue(release_needs_all_jobs(text),
                         "release does not wait for every validation job")
-        with_desktop = text.replace(
-            "\n  release:", "\n  desktop:\n    runs-on: windows-latest\n"
+        probe = "ungated_validation_probe"
+        self.assertNotIn(probe, text)
+        with_probe = text.replace(
+            "\n  release:", f"\n  {probe}:\n    runs-on: windows-latest\n"
             "    steps: []\n\n  release:", 1)
-        self.assertFalse(release_needs_all_jobs(with_desktop),
+        self.assertFalse(release_needs_all_jobs(with_probe),
                          "a newly added validation job escaped the release gate")
 
     def test_install_docs_install_passkeys_and_enable_private_panel_first(self):

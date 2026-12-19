@@ -165,6 +165,10 @@ class NetworkHistory:
         self._sampled_at = None
         self._monotonic_at = None
         self._status = "warming_up"
+        self._session_start = None
+        self._session_down = 0
+        self._session_up = 0
+        self._adapters = []
 
     def observe(self, counters, *, sampled_at=None, monotonic_at=None):
         """Record one counter read, or pass None when the existing sampler fails."""
@@ -183,9 +187,15 @@ class NetworkHistory:
             self._previous = current
             self._sampled_at = sampled_at
             self._monotonic_at = monotonic_at
+            if self._session_start is None:
+                self._session_start = sampled_at
+            self._adapters = [{"name": name, "up": None, "down": None, "reset": False} for name in current]
 
             if start is not None and sampled_at <= start:
                 self._points.clear()
+                self._session_start = sampled_at
+                self._session_down = 0
+                self._session_up = 0
             self._prune(sampled_at)
 
             if not current:
@@ -201,22 +211,30 @@ class NetworkHistory:
             elif current.keys() != previous.keys():
                 self._status = "adapters_changed"
             else:
-                deltas = [(sent - previous[name][0], recv - previous[name][1])
-                          for name, (sent, recv) in current.items()]
-                if any(sent < 0 or recv < 0 for sent, recv in deltas):
+                deltas = {name: (sent - previous[name][0], recv - previous[name][1])
+                          for name, (sent, recv) in current.items()}
+                reset_names = {name for name, (sent, recv) in deltas.items() if sent < 0 or recv < 0}
+                if reset_names:
                     self._status = "counter_reset"
+                    self._adapters = [{"name": name, "up": None, "down": None, "reset": name in reset_names}
+                                      for name in current]
                 else:
                     self._status = "measured"
+                    down_bytes = sum(recv for _, recv in deltas.values())
+                    up_bytes = sum(sent for sent, _ in deltas.values())
+                    self._session_down += down_bytes
+                    self._session_up += up_bytes
+                    self._adapters = [{"name": name, "up": sent / elapsed, "down": recv / elapsed, "reset": False}
+                                      for name, (sent, recv) in deltas.items()]
                     self._points.append({"start": start, "t": sampled_at, "seconds": elapsed,
-                                         "down_bytes": sum(recv for _, recv in deltas),
-                                         "up_bytes": sum(sent for sent, _ in deltas)})
+                                         "down_bytes": down_bytes, "up_bytes": up_bytes})
 
     def _prune(self, as_of):
         cutoff = as_of - self._retention
         while self._points and self._points[0]["start"] < cutoff:
             self._points.popleft()
 
-    def snapshot(self, *, now=None, monotonic_now=None):
+    def snapshot(self, *, now=None, monotonic_now=None, since=None):
         """Return a JSON-ready copy, aging the chart even if the sampler stops."""
         with self._lock:
             now = time.time() if now is None else now
@@ -229,5 +247,14 @@ class NetworkHistory:
                     status = "stale"
                     as_of += age
             self._prune(as_of)
+            session = None if self._session_start is None else {
+                "start": self._session_start,
+                "down_bytes": self._session_down,
+                "up_bytes": self._session_up,
+            }
+            adapters = [dict(row) if status == "measured" else {**row, "up": None, "down": None}
+                        for row in self._adapters]
+            points = [dict(point) for point in self._points
+                      if since is None or point["t"] > since]
             return {"sampled_at": self._sampled_at, "as_of": as_of, "status": status,
-                    "points": [dict(point) for point in self._points]}
+                    "session": session, "adapters": adapters, "points": points}
