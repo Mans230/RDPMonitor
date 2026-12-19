@@ -22,6 +22,10 @@ It runs quietly on the machine, watches health and security, and lets you check 
 control it, and back it up from a Telegram chat or a local web panel — without opening
 a public admin port.
 
+**Windows desktop app** — Double-click **RDP Monitor.cmd** in a source checkout, or run
+the portable **RDPMonitor.exe**. Local monitoring works without a bot or panel.
+See the [desktop guide](windows/README.md) for private servers and desktop alerts.
+
 ---
 
 ## Table of contents
@@ -33,7 +37,8 @@ a public admin port.
 - [Installation (step by step)](#installation-step-by-step)
 - [First-run checklist](#first-run-checklist)
 - [Everyday commands](#everyday-commands)
-- [The local WebConsole](#the-local-webconsole)
+- [Windows desktop app](#windows-desktop-app)
+- [The private WebConsole](#the-private-webconsole)
 - [Backups and restore](#backups-and-restore)
 - [How secrets are stored](#how-secrets-are-stored)
 - [Important security notes](#important-security-notes)
@@ -222,7 +227,8 @@ python rdp_suite.py open
 
 ```console
 python rdp_suite.py status          # component state and queued notification counts
-python rdp_suite.py bridge-check    # private HTTPS and Android pairing readiness
+python rdp_suite.py desktop         # open a built or portable Windows app
+python rdp_suite.py bridge-check    # private HTTPS and app pairing readiness
 python rdp_suite.py open            # open the WebConsole in a browser
 python rdp_suite.py backup-now      # queue a manual backup
 python rdp_suite.py backup-status   # backup worker state
@@ -247,6 +253,20 @@ A per-installation Windows named mutex prevents duplicate monitor instances.
 The **complete, generated command reference** for every bot command lives in
 [`docs/COMMANDS.md`](docs/COMMANDS.md), and the bot itself can show it with `/help` and
 `/docs <command>`.
+
+## Windows desktop app
+
+The [native Windows app](windows/README.md) shows CPU, memory, disks, network
+traffic, processes and signed-in sessions. It can read an existing local suite's
+supervisor and backup reports. Use **Add server** and the owner-approved pairing
+code to monitor another machine through its private panel. For **Manage**, select Administration and use the updated WebConsole owner approval page.
+The app requires a separate review before submitting changes.
+Windows 2.1.0 adds optional offline readings, server alert policies and server
+path selection. Run the portable executable or choose **Desktop settings →
+Install for me** for a per-user Start menu shortcut.
+
+The app is optional and ships separately from automatic server updates. A Windows
+desktop session and .NET Framework 4.8 are sufficient for local monitoring.
 
 ## The private WebConsole
 
@@ -386,6 +406,8 @@ uninstall.bat           Removes the scheduled tasks
 config.example.json     Template for config.json
 docs/COMMANDS.md        Generated reference for every bot command
 webconsole/             Hardened local browser panel
+windows/                Native WPF desktop companion and offline checks
+RDP Monitor.cmd         Build and open the desktop app from source
 backup/                 ZIP/restic backup engine + SYSTEM worker
 tests/                  Offline safety and contract tests
 scripts/                Installer and helper scripts

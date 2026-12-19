@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pair phone | RDPMonitor</title>
+<title>Pair phone or desktop | RDPMonitor</title>
 <style>
 :root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
 body{margin:0}main{max-width:37rem;margin:4rem auto;padding:0 1.25rem}
@@ -15,7 +15,7 @@ label{display:block;margin:.75rem 0 .25rem}summary{cursor:pointer}
 </style></head>
 <body><main>
 <strong>RDPMonitor</strong>
-<h1>Pair phone</h1>
+<h1>Pair phone or desktop</h1>
 <p id="server"></p>
 <section id="login"><h2>Verify your identity</h2><p id="loginDescription">Checking your owner session.</p>
 <div id="passkeyLogin" hidden>
@@ -24,9 +24,9 @@ label{display:block;margin:.75rem 0 .25rem}summary{cursor:pointer}
 <label for="passkeyLabel">Device name</label><input id="passkeyLabel" type="text" maxlength="60" autocomplete="off" value="Windows owner">
 <button id="registerPasskeyBtn">Create passkey</button></details>
 <p id="passkeyStatus" role="status"></p><p id="loginErr" role="alert"></p></div></section>
-<section id="pairing" hidden><h2>Connect your Android device</h2>
+<section id="pairing" hidden><h2>Connect a monitoring app</h2>
 <form id="approveCode">
-<p>Enter the pairing code shown in RDPMonitor on your Android device to grant monitoring access.</p>
+<p>Enter the pairing code shown in your Windows or Android app to grant monitoring access. Only approve a request you started.</p>
 <label for="pairingCode">Pairing code</label>
 <input id="pairingCode" type="text" required maxlength="9" placeholder="ABCD-1234" autocomplete="off" autocapitalize="characters" spellcheck="false">
 <div class="actions"><button id="approve" type="submit">Approve pairing</button></div>
@@ -86,7 +86,7 @@ async function sessions() {
         const button = document.createElement('button');
         button.textContent = 'Revoke';
         button.onclick = async () => {
-            if (!window.confirm('Disconnect this Android session?')) return;
+            if (!window.confirm('Disconnect this app session?')) return;
             button.disabled = true;
             try { await checked('/api/mobile/v1/revoke', {id: session.id}); await sessions(); }
             catch (error) { showFailure(error); button.disabled = false; }
@@ -117,7 +117,7 @@ el('approveCode').onsubmit = async event => {
     try {
         await checked('/api/mobile/v1/code/approve', {confirmation_code});
         input.value = '';
-        el('codeStatus').textContent = 'Pairing approved. Return to RDPMonitor on your phone.';
+        el('codeStatus').textContent = 'Pairing approved. Return to the app that displayed this code.';
     } catch (error) {
         el('codeError').textContent = error.message || 'Pairing approval failed.';
     } finally {

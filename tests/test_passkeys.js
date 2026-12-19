@@ -5,6 +5,59 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../webconsole/passkeys.js'),'utf8');
 
+test('Windows approval offers a temporary copy link and leaves the Android redirect intact', async () => {
+  const page = fs.readFileSync(require('node:path').join(__dirname, '../webconsole/mobile_authorize.html'), 'utf8');
+  const script = page.split('<script>').pop().split('</script>')[0];
+  const callback = 'io.github.mans230.rdpmonitor://auth/callback?state=fixture&code=sample';
+  for (const hash of ['#windows', '']) {
+    const fields = {};
+    const field = id => fields[id] ??= {hidden:true, select(){}, replaceChildren(){}};
+    let redirected, copied, timeout;
+    const responses = {
+      '/api/auth/config': {mode:'passkey'},
+      '/api/session': {ok:true, csrf:'sample'},
+      '/api/mobile/v1/sessions': {items:[]},
+      '/api/mobile/v1/request?request=fixture': {scope:'administration', confirmation_code:'ABCD-1234'},
+      '/api/mobile/v1/consent': {redirect_uri:callback}
+    };
+    const context = vm.createContext({
+      URLSearchParams, document:{getElementById:field},
+      location:{origin:'https://node.example.ts.net', search:'?request=fixture', hash, assign:url=>{redirected=url}},
+      navigator:{clipboard:{writeText:async text=>{copied=text}}},
+      setTimeout:(fn,ms)=>{timeout={fn,ms}},
+      fetch:async (path,options)=>{
+        assert.ok(Object.hasOwn(responses,path));
+        if (path.endsWith('/consent')) {
+          assert.equal(options.headers['X-CSRF-Token'],'sample');
+          assert.deepEqual(JSON.parse(options.body),{request:'fixture',approve:true});
+        }
+        return {ok:true,json:async()=>responses[path]};
+      }
+    });
+    await vm.runInContext(script,context);
+    assert.equal(field('code').textContent,'ABCD-1234');
+    assert.match(field('permissionHeading').textContent,/administration/);
+    field('matches').checked=true;
+    field('matches').onchange();
+    assert.equal(field('approve').disabled,false);
+    await field('approve').onclick();
+    if (hash) {
+      assert.equal(redirected,undefined);
+      assert.equal(field('desktop').hidden,false);
+      assert.equal(copied,undefined);
+      await field('copyLink').onclick();
+      assert.equal(copied,callback);
+      assert.equal(timeout.ms,60000);
+      timeout.fn();
+      assert.equal(field('returnLink').value,'');
+      assert.equal(field('desktop').hidden,true);
+    } else {
+      assert.equal(redirected,callback);
+      assert.equal(field('desktop').hidden,true);
+    }
+  }
+});
+
 function fixture(mode='passkey',override){
   const fields={},calls=[],sessions=[];
   const el=id=>fields[id]||(fields[id]={hidden:false,value:'My laptop'});

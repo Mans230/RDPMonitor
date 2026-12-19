@@ -313,6 +313,68 @@ def rdpm_traffic(): return load_json(os.path.join(RDPDIR, "traffic.json"), {}) o
 def rdpm_history(): return load_json(os.path.join(RDPDIR, "history.json"), []) or []
 
 
+# Alert thresholds live in RDPMonitor's own config.json; this projection only
+# reads them. Nothing here writes config or imports rdp_monitor (import-time
+# side effects prohibited): a missing or malformed required threshold fails
+# closed and the endpoint answers 503.
+_POLICY_KEYS = (
+    ("cpu", "cpu_alert_threshold", 100.0),
+    ("ram", "ram_alert_threshold", 100.0),
+    ("danger", "danger_threshold", 100.0),
+    ("critical", "critical_threshold", 100.0),
+    ("disk", "disk_threshold", 99.0),
+)
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def _policy_number(cfg, config_key, upper):
+    """Required threshold: a finite number within the monitor's sane range."""
+    value = _finite_number(cfg.get(config_key))
+    if value is None or not 0.0 < value <= upper:
+        raise ValueError("policy %s missing or malformed" % config_key)
+    return value
+
+
+def alert_status_projection(snapshot):
+    """Project only app-readable policy and measurements. Invalid policy raises ValueError."""
+    cfg = rdpm_config()
+    if not isinstance(cfg, dict):
+        raise ValueError("invalid alert policy")
+    policy = {name: _policy_number(cfg, key, upper) for name, key, upper in _POLICY_KEYS}
+    now = time.time()
+    ts = _finite_number(snapshot.get("ts"))
+    ts = int(ts) if ts and ts > 0 else 0
+
+    def usage(key):
+        reading = snapshot.get(key)
+        return _finite_number(reading.get("pct")) if isinstance(reading, dict) else None
+
+    cpu, ram = usage("cpu"), usage("ram")
+    disks = {}
+    entries = snapshot.get("disks")
+    for d in entries if isinstance(entries, (tuple, list)) else ():
+        if not isinstance(d, dict) or not d.get("mount"):
+            continue
+        pct = _finite_number(d.get("pct"))
+        if pct is not None:
+            disks[str(d["mount"])] = pct
+    # The monitor accepts numeric strings for this Unix timestamp.
+    muted_until = float(cfg.get("muted_until", 0) or 0)
+    if _finite_number(muted_until) is None:
+        raise ValueError("invalid mute deadline")
+    return {"version": 1, "now": int(now), "ts": ts,
+            "cpu": cpu, "ram": ram, "disks": disks, "policy": policy,
+            "muted": bool(muted_until > now)}
+
+
 @contextlib.contextmanager
 def blocked_file_guard():
     """Cross-process mutex shared with the patched RDPMonitor core."""
@@ -2090,6 +2152,14 @@ class Handler(BaseHTTPRequestHandler):
         mobile_paths = MANAGE_PATHS if active_session.get('mobile_scope') == 'administration' else READ_PATHS
         if active_session.get('mobile') and u.path not in mobile_paths:
             return self._json(403, {'error': 'This app session has monitoring access only.'})
+        if u.path == "/api/stats" and (parse_qs(u.query).get("view") or [""])[0] == "alert-status":
+            try:
+                with _lock:
+                    sample = dict(LIVE)
+                status = alert_status_projection(sample)
+            except (ValueError, TypeError, OverflowError):
+                return self._json(503, {"error": "Alert status unavailable."})
+            return self._json(200, status)
         if u.path == "/api/stats":
             with _lock:
                 s = dict(LIVE)
