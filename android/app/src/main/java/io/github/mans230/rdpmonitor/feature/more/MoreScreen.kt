@@ -34,6 +34,32 @@ enum class Feature(val title: String, val summary: String) {
 }
 
 
+internal data class ServerTool(val title: String, val summary: String, val feature: Feature? = null,
+    val admin: Boolean = false, val open: () -> Unit)
+
+@Composable internal fun ServerToolList(tools: List<ServerTool>) {
+    if (tools.isNotEmpty()) LiquidCard(inset = 18.dp) {
+        Column {
+            tools.forEachIndexed { index, tool ->
+                if (index > 0) HorizontalDivider(color = Rule)
+                val tag = tool.feature?.let { Modifier.testTag("feature-${it.name}") } ?: Modifier
+                Row(Modifier.fillMaxWidth().then(tag).staggered(index, maxIndex = 7).motionClickable(onClick = tool.open)
+                    .heightIn(min = 60.dp).padding(vertical = 9.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LiquidLabel("%02d".format((tool.feature?.ordinal ?: index) + 1), Modifier.widthIn(min = 22.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(tool.title, style = MaterialTheme.typography.titleMedium)
+                        Text(tool.summary, style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp), color = Muted)
+                    }
+                    if (tool.admin) Text("Admin", color = Muted, style = MaterialTheme.typography.labelSmall)
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Open ${tool.title}", Modifier.size(16.dp), tint = Muted)
+                }
+            }
+        }
+    }
+}
+
 @Composable fun MoreScreen(onFeature: (Feature) -> Unit, onConnections: () -> Unit,
     onBandwidth: () -> Unit = {}, onActivity: () -> Unit = {}, onFiles: () -> Unit = {},
     onAlerts: () -> Unit = {}, administration: Boolean = true, demo: Boolean = false, onDisk: () -> Unit = {}) {
@@ -79,26 +105,11 @@ enum class Feature(val title: String, val summary: String) {
         Notice("No matching tools.")
         CossTextButton(onClick = { search = "" }) { Text("Clear search") }
     }
-    if (shown.isNotEmpty()) LiquidCard(inset = 18.dp) {
-        Column {
-            shown.forEachIndexed { index, feature ->
-                if (index > 0) androidx.compose.material3.HorizontalDivider(color = Rule)
-                Row(Modifier.fillMaxWidth().testTag("feature-${feature.name}").staggered(index, maxIndex = 7).motionClickable { onFeature(feature) }
-                    .heightIn(min = 60.dp).padding(vertical = 9.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LiquidLabel("%02d".format(primary.indexOf(feature) + 1), Modifier.widthIn(min = 22.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(feature.title, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
-                        Text(feature.summary, style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp), color = Muted)
-                    }
-                    if (!administration && !demo && feature.requiresAdministration) Text("Admin", color = Muted,
-                        style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
-                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, "Open ${feature.title}", Modifier.size(16.dp), tint = Muted)
-                }
-            }
+    ServerToolList(shown.map { feature ->
+        ServerTool(feature.title, feature.summary, feature, !administration && !demo && feature.requiresAdministration) {
+            onFeature(feature)
         }
-    }
+    })
     if (utilities.isNotEmpty() || extras.isNotEmpty()) CossPanel(inset = 16.dp) {
         utilities.forEach { (title, _, action) -> DirectoryRow(title, onClick = action) }
         if (extras.isNotEmpty()) {

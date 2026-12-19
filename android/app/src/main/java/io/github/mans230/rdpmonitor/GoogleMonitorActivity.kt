@@ -13,10 +13,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.outlined.Search
+import io.github.mans230.rdpmonitor.feature.more.ServerTool
+import io.github.mans230.rdpmonitor.feature.more.ServerToolList
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -474,7 +473,7 @@ private fun GoogleSignedIn(api: MonitorApi, store: DeviceStore, session: String,
                 if (availableTools == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 toolError?.let { Text(it, color = Muted) }
                 activity?.let { snapshot -> DirectoryRow("Maintenance planner") { plan = snapshot } }
-                if (!basicActivity) DirectoryRow("Team access") { tool = "team" }
+                if (activity?.teamsAvailable == true) DirectoryRow("Team access") { tool = "team" }
                 GoogleConnectionSettings(null, saver) { saver = it; saveGoogleDataSaver(context, it) }
                 GooglePrivacySettings(session)
             })
@@ -509,7 +508,7 @@ internal fun GoogleWelcome(busy: Boolean, message: String?, back: (() -> Unit)? 
         OnboardingBody(centered = true) {
             OnboardingHeadline("RDPMonitor")
             Spacer(Modifier.height(10.dp))
-            Text("Sign in once to view your machines and add a Windows VM from Command Prompt.", color = Muted)
+            Text("Sign in to see your servers.", color = Muted)
         }
     }
 }
@@ -542,21 +541,22 @@ internal fun VmDashboard(state: AppState?, message: String?, retry: () -> Unit,
     Surface(Modifier.fillMaxSize(), color = Ground) {
         Box(Modifier.safeDrawingPadding().fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 720.dp).fillMaxSize().padding(horizontal = 18.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (page in 1..3 || direct && page != 0) TextButton(onClick = { select(0) }) { Text("Back") }
-                    if (direct) {
-                        if (page == 0) TextButton(onClick = onMachines) { Text("Linked VMs") }
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = retry) { Text("Refresh") }
-                    } else {
-                        TextButton(onClick = onMachines, modifier = Modifier.weight(1f).testTag("switch-server")) {
-                            Text(name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                            Icon(Icons.Outlined.KeyboardArrowDown, "Switch server")
-                        }
-                        IconButton(onClick = appearanceAction()) { Icon(Icons.Outlined.LightMode, "Appearance") }
-                        IconButton(onClick = retry) { Icon(Icons.Outlined.Refresh, "Refresh") }
+                if (direct) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (page != 0) TextButton(onClick = { select(0) }) { Text("Back") }
+                    else TextButton(onClick = onMachines) { Text("Linked VMs") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = retry) { Text("Refresh") }
+                } else {
+                    val healthVm = activity?.machines?.values?.singleOrNull()
+                    val status = when {
+                        page >= 4 && healthVm != null -> if (healthVm.contact == Contact.ONLINE) "Connected" else healthVm.contact.label
+                        state?.snapshot != null -> "Connected"
+                        message != null -> "No fresh reading"
+                        else -> "Connecting…"
                     }
+                    val time = if (page >= 4 && healthVm != null) healthVm.lastSeen?.times(1000L) else state?.snapshot?.capturedAt
+                    ShellTopBar(name, status, serverCaption(status, time), onServers = onMachines,
+                        onBack = if (page in 1..3) ({ select(0) }) else null, onRefresh = retry)
                 }
                 if (direct && (page in 1..3 || page == 0 && state?.snapshot == null)) Text(name, style = MaterialTheme.typography.titleMedium)
                 key(page) {
@@ -564,16 +564,30 @@ internal fun VmDashboard(state: AppState?, message: String?, retry: () -> Unit,
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         val sample = state?.snapshot
                         if (page == 5) {
-                            PageTitle("Server tools", "")
-                            DirectoryRow("Resource history") { select(1) }
-                            DirectoryRow("Disks") { select(3) }
-                            if (openTool != null) {
-                                if ("history" in tools) DirectoryRow("History & sessions") { openTool("history") }
-                                if ("inventory" in tools) DirectoryRow("Windows inventory") { openTool("inventory") }
-                                if ("watchdog" in tools) DirectoryRow("Application watchdog") { openTool("watchdog") }
-                                if (!basicActivity) DirectoryRow("VM settings & rules") { openTool("settings") }
+                            var search by remember { mutableStateOf<String?>(null) }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) { PageTitle("Server tools", "") }
+                                IconButton(onClick = { search = if (search == null) "" else null }) {
+                                    Icon(Icons.Outlined.Search, "Search tools")
+                                }
                             }
-                            health?.let { DirectoryRow("Health & incidents", onClick = it) }
+                            search?.let { CossField("Search functions", it, { value -> search = value }) }
+                            if (!direct && search == null) CossOutlinedButton(onClick = onMachines, modifier = Modifier.fillMaxWidth()) {
+                                Text("Switch server")
+                            }
+                            val entries = buildList {
+                                add(ServerTool("Resource history", "CPU and memory over time") { select(1) })
+                                add(ServerTool("Disks", "Storage and free space") { select(3) })
+                                if (openTool != null) {
+                                    if ("history" in tools) add(ServerTool("History & sessions", "Recorded readings and sessions") { openTool("history") })
+                                    if ("inventory" in tools) add(ServerTool("Windows inventory", "System and installed software") { openTool("inventory") })
+                                    if ("watchdog" in tools) add(ServerTool("Application watchdog", "Monitored programs and services") { openTool("watchdog") })
+                                    if (!basicActivity) add(ServerTool("Settings & alerts", "Thresholds and maintenance") { openTool("settings") })
+                                }
+                                health?.let { add(ServerTool("Health & incidents", "Review and acknowledge alerts", open = it)) }
+                            }
+                            val filtered = entries.filter { "${it.title} ${it.summary}".contains(search.orEmpty().trim(), ignoreCase = true) }
+                            if (filtered.isEmpty()) Notice("No matching tools.") else ServerToolList(filtered)
                             activity?.machines?.values?.singleOrNull()?.let { BackupCard(it); GoogleInsights(it.insights) }
                             if (direct) DirectoryRow("Linked VM tools", onClick = onMachines)
                             if (!direct) message?.let { Notice(it, true) }

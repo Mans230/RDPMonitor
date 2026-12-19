@@ -45,18 +45,18 @@ class ServerSwitchJourneyTest {
             }
         } }
         ui.onNodeWithText("Disk alert").assertExists()
-        ui.onNodeWithTag("switch-server").performClick()
+        ui.onNodeWithTag("shell-server").performClick()
         ui.onNodeWithText("Build").performClick()
         ui.onNodeWithText("First contact").assertExists()
         ui.onNodeWithText("Disk alert").assertDoesNotExist()
         ui.onNodeWithText("Manage").performClick()
-        ui.onNodeWithTag("switch-server").performClick()
+        ui.onNodeWithTag("shell-server").performClick()
         ui.onNodeWithText("Office").performClick()
         ui.onNodeWithText("Private server connections").assertDoesNotExist()
         ui.onNodeWithText("Workspace").assertDoesNotExist()
         ui.onNodeWithText("Application watchdog").performScrollTo().performClick()
         ui.runOnIdle { Assert.assertEquals("local:watchdog", target) }
-        ui.onNodeWithTag("switch-server").performClick()
+        ui.onNodeWithTag("shell-server").performClick()
         ui.onNodeWithText("Add server").performClick()
         ui.runOnIdle { Assert.assertEquals("add", target) }
     }

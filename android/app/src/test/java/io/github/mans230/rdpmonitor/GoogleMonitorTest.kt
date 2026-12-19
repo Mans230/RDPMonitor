@@ -114,14 +114,14 @@ class GoogleMonitorTest {
         capture("$width-google-overview")
         ui.onNodeWithText("Resource history").performScrollTo().performClick()
         ui.onNodeWithText("Compare").assertIsDisplayed()
-        ui.onNodeWithText("Back").performClick()
+        ui.onNodeWithContentDescription("Go back").performClick()
         ui.onNodeWithText("Network & bandwidth").performScrollTo().performClick()
         ui.onNodeWithText("Download").assertIsDisplayed()
-        ui.onNodeWithText("Back").performClick()
+        ui.onNodeWithContentDescription("Go back").performClick()
         ui.onNodeWithText("Disks").performScrollTo().performClick()
         ui.onNodeWithText("Capacity").assertIsDisplayed()
-        ui.onNodeWithText("Back").performClick()
-        ui.onNodeWithTag("switch-server").performClick()
+        ui.onNodeWithContentDescription("Go back").performClick()
+        ui.onNodeWithTag("shell-server").performClick()
         ui.onNodeWithText("Office VM").assertIsDisplayed()
         ui.onNodeWithText("Sign out").performClick()
         ui.onNodeWithText("Continue with Google").assertIsDisplayed()
@@ -165,7 +165,7 @@ class GoogleMonitorTest {
             if (vm.id == remoteVm) capture("390-linked-manage")
             ui.onNodeWithText("Application watchdog").performScrollTo().performClick()
             ui.runOnIdle { Assert.assertEquals("${vm.id}:watchdog", toolTarget) }
-            ui.onNodeWithTag("switch-server").performClick()
+            ui.onNodeWithTag("shell-server").performClick()
         }
     }
     @Test fun commandUsesPinnedHttpsAndValidatedArguments() {
