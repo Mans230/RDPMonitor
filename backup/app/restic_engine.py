@@ -317,3 +317,51 @@ def list_snapshots(cfg, limit=20):
         return []
     lines = [f"{s.get('short_id', '')}  {s.get('time', '')[:19].replace('T', ' ')}" for s in snaps]
     return lines[-limit:]
+
+
+def latest_snapshot(cfg, cancel_event=None):
+    """Return (snapshot, error) for the newest repository snapshot."""
+    code, out = _run(cfg, ["snapshots", "--json"], timeout=300,
+                     cancel_event=cancel_event)
+    if code != 0:
+        return None, "restic snapshots failed: " + out[-300:]
+    try:
+        start = out.find("[")
+        if start < 0:
+            raise ValueError("missing snapshot list")
+        snaps = json.JSONDecoder().raw_decode(out[start:])[0]
+        if not snaps:
+            return None, "restic repository has no snapshots to drill"
+        return max(snaps, key=lambda item: str(item.get("time", ""))), ""
+    except Exception as exc:
+        return None, "could not read restic snapshots: " + str(exc)[:200]
+
+
+def restore_drill(cfg, target, log=None, cancel_event=None):
+    """Restore the newest restic snapshot into an isolated directory and verify it.
+
+    Drills must exercise the configured engine. Restoring a local ZIP while the
+    backup engine is restic would report success for unrelated data.
+    """
+    _log = log or _default_log
+    err = validate(cfg)
+    if err:
+        return {"status": "error", "message": err, "created": False}
+    snapshot, err = latest_snapshot(cfg, cancel_event=cancel_event)
+    if err:
+        return {"status": "error", "message": err, "created": False}
+    if _cancelled(cancel_event):
+        return {"status": "cancelled", "message": "cancelled by user", "created": False}
+    snapshot_id = str(snapshot.get("id") or snapshot.get("short_id") or "")
+    if not snapshot_id:
+        return {"status": "error", "message": "newest restic snapshot has no id", "created": False}
+    short = str(snapshot.get("short_id") or snapshot_id[:8])
+    _log(f"Restore drill: restoring restic snapshot {short} -> {target}")
+    code, out = _run(cfg, ["restore", snapshot_id, "--target", target, "--verify"],
+                     timeout=8 * 3600, cancel_event=cancel_event)
+    if code != 0:
+        return {"status": "error", "archive": short,
+                "message": "restic restore failed: " + out[-500:], "created": True}
+    return {"status": "ok", "archive": short, "dest": target, "created": True,
+            "restored": 0, "checked": 0, "missing": [],
+            "message": f"restored and verified restic snapshot {short}"}

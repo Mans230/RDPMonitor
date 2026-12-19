@@ -1,4 +1,5 @@
 import http.client
+import io
 import json
 import os
 import sys
@@ -6,7 +7,9 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +28,61 @@ class WebConsoleSecurityTests(unittest.TestCase):
         args = run.call_args.args[0]
         self.assertIn("remoteip=0.0.0.0/1,128.0.0.0/1", args)
         self.assertNotIn("remoteip=any", args)
+
+    def test_firewall_apply_does_not_add_a_rule_over_a_failed_delete(self):
+        with mock.patch.object(
+                wc, "run_cmd",
+                side_effect=[(1, "access denied"), (0, "1")]) as run:
+            ok, out = wc.firewall_apply(["198.51.100.10"], 8399)
+        self.assertFalse(ok)
+        self.assertIn("could not be removed", out)
+        self.assertFalse(any("add" in call.args[0] for call in run.call_args_list))
+
+    def test_firewall_apply_tolerates_a_missing_previous_rule(self):
+        with mock.patch.object(
+                wc, "run_cmd",
+                side_effect=[(1, "No rules match the specified criteria."),
+                             (0, "0"),
+                             (0, "Ok.")]):
+            ok, _ = wc.firewall_apply(["198.51.100.10"], 8399)
+        self.assertTrue(ok)
+
+    def test_firewall_remove_reports_unverifiable_failure(self):
+        with mock.patch.object(wc, "run_cmd",
+                               side_effect=[(1, "denied"), (1, "denied")]):
+            ok, out = wc.firewall_remove()
+        self.assertFalse(ok)
+        self.assertIn("could not verify", out)
+
+    def test_remote_disable_reports_firewall_cleanup_failure(self):
+        before = dict(wc.STATE)
+        self.addCleanup(lambda: (wc.STATE.clear(), wc.STATE.update(before)))
+        with mock.patch.object(wc, "IS_WIN", False), \
+                mock.patch.object(wc, "atomic_write"), \
+                mock.patch.object(wc, "harden_file"), \
+                mock.patch.object(wc, "firewall_remove",
+                                  return_value=(False, "denied")), \
+                mock.patch.object(wc, "restart_running_instance") as restart, \
+                redirect_stdout(io.StringIO()) as out:
+            code = wc.do_remote_disable()
+        self.assertEqual(code, 1)
+        self.assertIn("firewall cleanup failed", out.getvalue())
+        restart.assert_called_once()
+
+    def test_uninstall_reports_firewall_cleanup_failure(self):
+        before = dict(wc.STATE)
+        self.addCleanup(lambda: (wc.STATE.clear(), wc.STATE.update(before)))
+        wc.STATE.update({"bind": "0.0.0.0"})
+        with mock.patch.object(wc, "run_cmd", return_value=(0, "Ok")), \
+                mock.patch.object(wc, "firewall_remove",
+                                  return_value=(False, "denied")), \
+                mock.patch.object(wc, "atomic_write"), \
+                mock.patch.object(wc, "harden_file"), \
+                mock.patch.object(wc, "PID_FILE", "missing.pid"), \
+                redirect_stdout(io.StringIO()) as out:
+            code = wc.do_uninstall()
+        self.assertEqual(code, 1)
+        self.assertIn("firewall removal failed", out.getvalue())
 
     @classmethod
     def setUpClass(cls):

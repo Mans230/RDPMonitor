@@ -309,17 +309,46 @@ def restore_archive(archive_path, dest_root, password="", progress_cb=None, canc
 def run_drill(cfg, dest_root, log=None, cancel_event=None):
     """Restore the newest archive into a new isolated dir and verify it.
 
-    The extracted copy is removed afterwards unless keep=True in the config.
+    The drill always exercises the configured backup engine. A local ZIP left
+    over from an earlier ZIP configuration is not evidence that the active
+    restic repository can restore.
     """
     _log = log or _default_log
+    drill_cfg = cfg.get("restore_drill", {}) or {}
+    base = dest_root or drill_cfg.get("dest") or os.path.join(
+        backup_engine.TOOL_ROOT, "restore-drills")
+    engine = str((cfg.get("backup") or {}).get("engine", "zip") or "zip").lower()
+    if engine == "restic":
+        import restic_engine
+        target = new_restore_dir(base, "drill-restic")
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+        except OSError as exc:
+            res = {"status": "error", "dest": target,
+                   "message": "cannot create drill destination: %s" % exc}
+        else:
+            _log("Restore drill started: newest restic snapshot -> %s" % target)
+            res = restic_engine.restore_drill(cfg, target, log=_log,
+                                              cancel_event=cancel_event)
+        res.setdefault("dest", target)
+        res["created"] = os.path.isdir(target)
+        if res.get("status") == "ok":
+            _log("Restore drill passed: %s" % res.get("message", ""))
+        else:
+            _log("Restore drill FAILED: %s" % res.get("message", ""), "ERROR")
+        if not drill_cfg.get("keep", False) and res.get("created", False):
+            try:
+                shutil.rmtree(target, ignore_errors=True)
+            except Exception:
+                pass
+        res["drilled_at"] = time.time()
+        return res
+
     backups = list_backups()
     if not backups:
         return {"status": "error", "message": "no local archive to drill"}
     newest = backups[0]
     password = (cfg.get("backup", {}).get("archive_password") or "").strip()
-    drill_cfg = cfg.get("restore_drill", {}) or {}
-    base = dest_root or drill_cfg.get("dest") or os.path.join(
-        backup_engine.TOOL_ROOT, "restore-drills")
     target = new_restore_dir(base, "drill")
     _log("Restore drill started: %s -> %s" % (newest["name"], target))
     res = restore_archive(newest["path"], target, password=password,
