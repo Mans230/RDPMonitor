@@ -395,7 +395,11 @@ private fun GoogleSignedIn(api: MonitorApi, store: DeviceStore, session: String,
     }
     DisposableEffect(lifecycle, session, machine) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) { state = null; recent.clear(); activity = null }
+            if (event == Lifecycle.Event.ON_STOP) {
+                state = null
+                recent.clear()
+                activity = null
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
