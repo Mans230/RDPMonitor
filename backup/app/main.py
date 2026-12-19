@@ -931,6 +931,7 @@ class BackupApp:
 
         card2 = self._card(page)
         self.autostart_var = tk.BooleanVar(value=self.cfg["general"].get("autostart", False))
+        self._autostart_saved = bool(self.autostart_var.get())
         sw = self._switch(card2, "ui.schedule.autostart", self.autostart_var)
         sw.pack_configure(pady=(14, 14))
 
@@ -1381,9 +1382,12 @@ class BackupApp:
 
         The suite owns the scheduled tasks; this GUI toggle just invokes it so it
         never points at a script that is not shipped.
+
+        Returns True when the tasks now match the toggle, False when the
+        installer failed (the previous registration is then left untouched).
         """
         if os.name != "nt":
-            return
+            return True
         import subprocess
         from tkinter import messagebox
         root = os.path.normpath(os.path.join(
@@ -1391,7 +1395,7 @@ class BackupApp:
         script = os.path.join(root, "scripts", "install_suite.ps1")
         if not os.path.exists(script):
             log(tr("core.autostart.failed", err="suite installer not found"), "WARN")
-            return
+            return False
         args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]
         if not self.autostart_var.get():
             args.append("-Remove")
@@ -1402,8 +1406,11 @@ class BackupApp:
                 err = (proc.stderr or proc.stdout or "").strip()[-400:]
                 log(tr("core.autostart.failed", err=err), "WARN")
                 messagebox.showwarning(trd("ui.schedule.autostart"), trd("ui.msg.autostart_failed", error=err))
+                return False
         except Exception as e:
             log(tr("core.autostart.failed", err=e), "WARN")
+            return False
+        return True
 
     def on_save(self):
         from tkinter import messagebox
@@ -1415,7 +1422,11 @@ class BackupApp:
             messagebox.showerror(trd("ui.msg.invalid_title"),
                                  trd("ui.msg.invalid_body", error=e))
             return False
-        self._apply_autostart()
+        # Saving settings must not unregister the suite tasks: the installer is
+        # only invoked when the "start automatically" switch actually changed.
+        desired = bool(self.autostart_var.get())
+        if desired != self._autostart_saved and self._apply_autostart():
+            self._autostart_saved = desired
         messagebox.showinfo(trd("ui.msg.saved_title"), trd("ui.msg.saved_body"))
         return True
 
