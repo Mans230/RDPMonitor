@@ -1096,8 +1096,32 @@ def default_allowed_ips():
     return sorted(allowed)
 
 
+def firewall_rule_present(name):
+    """Return True/False for a rule, or None when the query itself failed."""
+    script = ("$ErrorActionPreference='Stop'; "
+              "try { $rules=@(Get-NetFirewallRule -DisplayName '" +
+              name.replace("'", "''") + "' -ErrorAction Stop) } "
+              "catch { if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') "
+              "{ Write-Output 0; exit 0 }; throw }; "
+              "Write-Output $rules.Count")
+    rc, out = run_cmd(["powershell", "-NoProfile", "-Command", script], timeout=60)
+    text = (out or "").strip()
+    if rc == 0 and text.isdigit():
+        return int(text) > 0
+    return None
+
+
 def firewall_apply(allowed, port):
-    run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule", "name=%s" % RULE_NAME])
+    rc, out = run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule",
+                       "name=%s" % RULE_NAME])
+    if rc != 0:
+        # Deleting a missing rule is a normal first run; any other failure must
+        # not be followed by adding a second, broader rule.
+        present = firewall_rule_present(RULE_NAME)
+        if present is None:
+            return False, "could not verify removal of the previous firewall rule: " + (out or "").strip()[:300]
+        if present:
+            return False, "previous firewall rule could not be removed: " + (out or "").strip()[:300]
     # netsh rejects /0 networks. Expand full-family scopes into two /1s
     # rather than using "any", which would also open the other IP family.
     scopes = []
@@ -1116,7 +1140,16 @@ def firewall_apply(allowed, port):
 
 
 def firewall_remove():
-    run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule", "name=%s" % RULE_NAME])
+    rc, out = run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule",
+                       "name=%s" % RULE_NAME])
+    if rc == 0:
+        return True, out
+    present = firewall_rule_present(RULE_NAME)
+    if present is False:
+        return True, out
+    if present is None:
+        return False, "could not verify firewall rule removal: " + (out or "").strip()[:300]
+    return False, "firewall rule could not be removed: " + (out or "").strip()[:300]
 
 
 def restart_running_instance():
@@ -1211,8 +1244,14 @@ def do_remote_disable():
     STATE.update({"bind": "127.0.0.1", "tls_cert": "", "tls_key": "",
                   "allowed_ips": []})
     atomic_write(STATE_FILE, STATE); harden_file(STATE_FILE)
-    firewall_remove()
+    ok, out = firewall_remove()
+    # Restart onto loopback even when the rule removal failed, so the panel is
+    # not left publicly bound, but never report a clean disable in that case.
     restart_running_instance()
+    if not ok:
+        print("Remote mode bind reset to 127.0.0.1, but firewall cleanup failed: "
+              + (out or "").strip()[:300])
+        return 1
     print("Remote mode disabled; bind reset to 127.0.0.1.")
     return 0
 
@@ -1310,7 +1349,10 @@ def do_install(port, remote=False):
         return 1
     print("[1/4] bind set to %s ..." % BIND)
     print("[2/4] firewall rule ...")
-    run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule", "name=%s" % RULE_NAME])
+    stale_ok, stale_out = firewall_remove()
+    if not stale_ok:
+        restore_install_state(previous)
+        print("Firewall cleanup failed; settings restored: " + stale_out.strip()[:300]); return 1
     if remote:
         rc, out = run_cmd(["netsh", "advfirewall", "firewall", "add", "rule", "name=%s" % RULE_NAME,
                            "dir=in", "action=allow", "protocol=TCP", "localport=%d" % port,
@@ -1357,17 +1399,17 @@ def do_uninstall():
     except (OSError, ValueError, psutil.Error):
         pass
     rc1, out1 = run_cmd(["schtasks", "/Delete", "/F", "/TN", TASK_NAME])
-    rc2, out2 = run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule", "name=%s" % RULE_NAME])
+    fire_ok, fire_out = firewall_remove()
     STATE.update({"bind": "127.0.0.1", "tls_cert": "", "tls_key": "",
                   "allowed_ips": []})
     atomic_write(STATE_FILE, STATE)
     harden_file(STATE_FILE)
     if rc1 != 0:
         print("task removal failed: " + out1[-300:])
-    if rc2 != 0 and was_remote:
-        print("firewall removal failed: " + out2[-300:])
+    if not fire_ok and was_remote:
+        print("firewall removal failed: " + fire_out[-300:])
     print("uninstall finished; bind reset to 127.0.0.1")
-    return 0 if rc1 == 0 and (rc2 == 0 or not was_remote) else 1
+    return 0 if rc1 == 0 and (fire_ok or not was_remote) else 1
 
 
 _web_mutex = None

@@ -6850,6 +6850,50 @@ def _firewall_rule_count(name):
         return None
 
 
+def _firewall_rule_check(name, enabled=None, direction=None, action=None,
+                         port=None, protocol=None):
+    """Count rules matching name and the requested effective attributes.
+
+    Returns None when the query itself failed, so callers can distinguish
+    "no matching rule" from "could not verify" and fail closed.
+    """
+    checks = []
+    if enabled is not None:
+        checks.append("if ($r.Enabled.ToString() -ne '%s') { continue }"
+                      % ("True" if enabled else "False"))
+    if direction:
+        checks.append("if ($r.Direction.ToString() -ne '%s') { continue }"
+                      % _ps_quote(direction))
+    if action:
+        checks.append("if ($r.Action.ToString() -ne '%s') { continue }"
+                      % _ps_quote(action))
+    if port is not None:
+        checks.append("$pf=$r | Get-NetFirewallPortFilter -ErrorAction Stop; "
+                      "$lp=@($pf.LocalPort); "
+                      "if (($lp -notcontains 'Any') -and ($lp -notcontains '%s')) { continue }"
+                      % int(port))
+    if protocol:
+        checks.append("$pf=$r | Get-NetFirewallPortFilter -ErrorAction Stop; "
+                      "$pr=@($pf.Protocol); "
+                      "if (($pr -notcontains 'Any') -and ($pr -notcontains '%s') "
+                      "-and ($pr -notcontains '6')) { continue }"
+                      % _ps_quote(protocol).upper())
+    script = ("$ErrorActionPreference='Stop'; "
+              "try { $rules=@(Get-NetFirewallRule -DisplayName '" + _ps_quote(name) +
+              "' -ErrorAction Stop) } "
+              "catch { if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') "
+              "{ Write-Output 0; exit 0 }; throw }; "
+              "$n=0; foreach ($r in $rules) { "
+              + " ".join(checks) + " $n++ }; Write-Output $n")
+    try:
+        result = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                                capture_output=True, timeout=60, creationflags=NO_WINDOW)
+        text = _decode_out(result.stdout).strip()
+        return int(text) if result.returncode == 0 and text.isdigit() else None
+    except Exception:
+        return None
+
+
 def _auto_bans():
     try:
         with open(AUTO_BANS_FILE, "r", encoding="utf-8") as source:
@@ -6987,7 +7031,8 @@ def check_failed_logons():
             expire_auto_bans()
         except Exception as exc:
             print("[failed-logons] Ban expiry failed: " + type(exc).__name__ + "; detection will continue")
-        if config.get("failed_login_alerts") or config.get("failed_login_block") or config.get("trap_users"):
+        if (config.get("failed_login_alerts") or config.get("failed_login_block")
+                or config.get("trap_users") or lockdown_active()):
             _check_failed_logons_impl()
     finally:
         _check_end("failed_logons")
@@ -7037,7 +7082,8 @@ def _check_failed_logons_impl():
     if not new_by_ip:
         return
     traps = {str(name).casefold() for name in config.get("trap_users", [])}
-    threshold = 1 if lockdown_active() else max(1, int(config.get("failed_login_block_threshold", 10)))
+    locked = lockdown_active()
+    threshold = 1 if locked else max(1, int(config.get("failed_login_block_threshold", 10)))
     lines = ["<b>Failed RDP login attempts</b>", f"Event window: {window_min} minutes (UTC event timestamps)."]
     for ip, info in new_by_ip.items():
         entry = _failed_logins.setdefault(ip, {"times": []})
@@ -7051,11 +7097,14 @@ def _check_failed_logons_impl():
             lines.append("  Trusted management address: alerted, never automatically blocked.")
             continue
         already = ip in _blocked
-        if not already and (trap or (config.get("failed_login_block") and total >= threshold)):
+        # A lockdown promises to ban every new source on its first attempt, so
+        # that promise must not depend on the separate global auto-block switch.
+        block_enabled = bool(config.get("failed_login_block")) or locked
+        if not already and (trap or (block_enabled and total >= threshold)):
             ok, status = block_ip(ip, automatic=True)
             lines.append("  IP blocked: " + esc(status) if ok else "  Block failed: " + esc(status))
             already = ok
-        if already and config.get("subnetblock", False) and (trap or config.get("failed_login_block")):
+        if already and config.get("subnetblock", False) and (trap or block_enabled):
             ok, status = block_subnet(ip, automatic=True)
             if ok and status == "added":
                 lines.append("  Explicit subnet policy: /24 blocked.")
@@ -7546,23 +7595,48 @@ def _enable_saved_rule(rule_id):
         "$r | Enable-NetFirewallRule -ErrorAction Stop", timeout=60)
 
 
+def _delete_rule_verified(name):
+    """Delete a named firewall rule and prove that it is gone.
+
+    netsh exits non-zero when the rule is already absent, so a failed command is
+    not a failure by itself. When it fails, query the effective rule count; an
+    unreadable count is treated as failure so callers can fail closed.
+    """
+    ok, err = _netsh(["advfirewall", "firewall", "delete", "rule", f"name={name}"])
+    if ok:
+        return True, ""
+    count = _firewall_rule_count(name)
+    if count == 0:
+        return True, ""
+    if count is None:
+        return False, "could not verify removal of firewall rule: " + name
+    return False, err or ("firewall rule is still present: " + name)
+
+
 def _delete_allow_rules(port):
     names = (RDP_ALLOW_RULE, RDP_ALLOW_TCP_RULE, RDP_ALLOW_UDP_RULE,
              RDP_STAGE_TCP_RULE, RDP_STAGE_UDP_RULE, RDP_BLOCK_RULE,
              f"RDPMonitor RDP {port}")
+    ok_all = True
     for name in names:
-        _netsh(["advfirewall", "firewall", "delete", "rule", f"name={name}"])
+        ok, _ = _delete_rule_verified(name)
+        ok_all = ok_all and ok
+    return ok_all
 
 
 def _delete_trusted_rules():
+    ok_all = True
     for name in (RDP_ALLOW_RULE, RDP_ALLOW_TCP_RULE, RDP_ALLOW_UDP_RULE,
                  RDP_STAGE_TCP_RULE, RDP_STAGE_UDP_RULE, RDP_BLOCK_RULE):
-        _netsh(["advfirewall", "firewall", "delete", "rule", f"name={name}"])
+        ok, _ = _delete_rule_verified(name)
+        ok_all = ok_all and ok
+    return ok_all
 
 
 def _create_general_rdp_rule(port):
-    _netsh(["advfirewall", "firewall", "delete", "rule",
-            f"name=RDPMonitor RDP {port}"])
+    ok, err = _delete_rule_verified(f"RDPMonitor RDP {port}")
+    if not ok:
+        return False, err
     ok, err = _netsh(["advfirewall", "firewall", "add", "rule",
                       f"name=RDPMonitor RDP {port}", "dir=in", "action=allow",
                       "protocol=TCP", f"localport={port}"])
@@ -7572,7 +7646,9 @@ def _create_general_rdp_rule(port):
 def _create_trusted_rules(port, ips):
     # Create staging Firstly, while the old rules are still effective: There is no access gap.
     for stale in (RDP_STAGE_TCP_RULE, RDP_STAGE_UDP_RULE):
-        _netsh(["advfirewall", "firewall", "delete", "rule", f"name={stale}"])
+        ok, err = _delete_rule_verified(stale)
+        if not ok:
+            return False, err
     created = []
     for name, protocol in ((RDP_STAGE_TCP_RULE, "TCP"),
                            (RDP_STAGE_UDP_RULE, "UDP")):
@@ -7588,7 +7664,12 @@ def _create_trusted_rules(port, ips):
         created.append(name)
     for old in (RDP_ALLOW_RULE, RDP_ALLOW_TCP_RULE, RDP_ALLOW_UDP_RULE,
                 RDP_BLOCK_RULE):
-        _netsh(["advfirewall", "firewall", "delete", "rule", f"name={old}"])
+        ok, err = _delete_rule_verified(old)
+        if not ok:
+            for name in (RDP_STAGE_TCP_RULE, RDP_STAGE_UDP_RULE):
+                _netsh(["advfirewall", "firewall", "delete", "rule",
+                        f"name={name}"])
+            return False, err
     for staging, final in ((RDP_STAGE_TCP_RULE, RDP_ALLOW_TCP_RULE),
                            (RDP_STAGE_UDP_RULE, RDP_ALLOW_UDP_RULE)):
         if not ps_ok(f"Set-NetFirewallRule -DisplayName '{staging}' "
@@ -7627,7 +7708,10 @@ def _rollback_rdp_allow(port, disabled_now, changed_profiles,
     if prev_ips is None:
         prev_ips = lockdown_ips() if lockdown_active() \
             else [str(i) for i in (config.get("rdp_allowed_ips") or [])]
-    _delete_allow_rules(port)
+    if not _delete_allow_rules(port):
+        print("[rdpallow] rollback could not remove the failed allow rules")
+        save_config()
+        return False
     if not prev_active:
         ok, _ = _create_general_rdp_rule(port)
         save_config()
@@ -8389,12 +8473,14 @@ def check_rdp_service():
 
 
 _last_allow_sync = 0.0
+_allow_sync_failure_reported = False
 
 
 def check_rdp_allow_sync():
     """Ensures that the rules are limited RDP In the firewall associated with the current port:
     - Changing the port was leaving the permission rules/Blocking on the old port
       The new port remains open to the world despite the activation of the restriction! (A vulnerability we actually discovered)"""
+    global _allow_sync_failure_reported
     if not config.get("rdp_allow_active") and not lockdown_active():
         return
     # During lock we only sync the actual approved list
@@ -8417,11 +8503,18 @@ def check_rdp_allow_sync():
     if out == str(port):
         return  # Everything is in sync
     if apply_rdp_allow(ips):
+        _allow_sync_failure_reported = False
         send_message(rtl(
             f" <b>Limitation rules RDP It was on the wrong port!</b>\n"
             f"It was: {out or 'Missing'} — Supposedly: {port}\n"
             f"I have now reapplied it to the correct port"))
         audit_record(f"Reapply inventory RDP On the port {port} (It was: {out})")
+    elif not _allow_sync_failure_reported:
+        # Alert once instead of every sync cycle, and re-arm after a success.
+        _allow_sync_failure_reported = True
+        send_message(rtl(
+            "[X] RDP allow-list rules are on the wrong port and could not be reapplied. "
+            "Review /firewall before reconnecting."))
 
 
 def _ping_ok(target):
@@ -8710,8 +8803,24 @@ def block_subnet(ip, automatic=False):
 
 
 def _panic_rule_exists():
-    count = _firewall_rule_count(PANIC_RULE)
+    """True only for an enabled TCP block rule on the current RDP port.
+
+    A disabled, stale (old port) or non-blocking rule with the same display name
+    does not close RDP, so it must never be accepted as proof that panic mode is
+    active.
+    """
+    port = int(config.get("rdp_port", 3389))
+    count = _firewall_rule_check(PANIC_RULE, enabled=True, direction="Inbound",
+                                 action="Block", port=port, protocol="TCP")
     return count is not None and count > 0
+
+
+def _panic_rule_gone():
+    """Return True only when verification proves no effective panic rule is left."""
+    port = int(config.get("rdp_port", 3389))
+    count = _firewall_rule_check(PANIC_RULE, enabled=True, direction="Inbound",
+                                 action="Block", port=port, protocol="TCP")
+    return count == 0
 
 
 def panic_on():
@@ -8725,12 +8834,13 @@ def panic_on():
         if bok:
             blocked_now.append(ip)
     port = int(config.get("rdp_port", 3389))
-    ok = ps_ok(f"New-NetFirewallRule -DisplayName '{PANIC_RULE}' -Direction Inbound "
-               f"-Protocol TCP -LocalPort {port} -Action Block -ErrorAction Stop",
-               timeout=60)
-    if not ok:
-        ok = _panic_rule_exists()
-    if not ok:
+    ps_ok(f"New-NetFirewallRule -DisplayName '{PANIC_RULE}' -Direction Inbound "
+          f"-Protocol TCP -LocalPort {port} -Action Block -ErrorAction Stop",
+          timeout=60)
+    # A successful create command is not proof by itself: a stale rule with the
+    # same name can make the command fail, and a disabled or wrong-port rule
+    # cannot close RDP. Only an effective rule counts.
+    if not _panic_rule_exists():
         # The status is recorded and success is announced only if the rule actually exists
         audit_record("Failed to activate panic mode - The closing rule has not been established")
         send_message(rtl("[X] Failed to create shutdown rule — Panic mode <b>Not activated</b>. "
@@ -8752,9 +8862,9 @@ def panic_off():
         send_message(rtl("There is no panic mode activated"))
         return
     _netsh(["advfirewall", "firewall", "delete", "rule", f"name={PANIC_RULE}"])
-    # Verify that the rule has actually been deleted — He was announcing "The panic is over" It remains busy
-    if _firewall_rule_count(PANIC_RULE) != 0:
-        send_message(rtl("[X] The lockdown rule has not been removed — Panic mode "
+    # Verify that the rule has actually been deleted - He was announcing "The panic is over" It remains busy
+    if not _panic_rule_gone():
+        send_message(rtl("[X] The lockdown rule has not been removed - Panic mode "
                          "<b>It’s still activated</b>! Repeat /panic off Or see permissions"))
         return
     config["panic_active"] = False
@@ -8797,6 +8907,12 @@ def _parse_hours(spec):
     return a, b
 
 
+def _scheduled_rule_active(port):
+    """Count enabled inbound TCP block rules that cover the current RDP port."""
+    return _firewall_rule_check(SCHED_RULE, enabled=True, direction="Inbound",
+                                action="Block", port=port, protocol="TCP")
+
+
 def rdp_schedule_tick():
     """Opens and closes an outlet RDP According to specified working hours"""
     spec = config.get("rdphours", "")
@@ -8810,30 +8926,35 @@ def rdp_schedule_tick():
     else:
         in_hours = True
     if not in_hours and not blocked_flag:
-        try:
-            r = subprocess.run(["netsh", "advfirewall", "firewall", "add", "rule",
-                                f"name={SCHED_RULE}", "dir=in", "action=block",
-                                "protocol=TCP", f"localport={port}"],
-                               capture_output=True, timeout=30, creationflags=NO_WINDOW)
-            if r.returncode == 0:
-                config["rdpsched_blocked"] = True
-                save_config()
-                send_message(rtl(f" Outside hours RDP ({spec}) — I closed the port {port}"))
-        except Exception as e:
-            print(f"[schedule] error: {e}")
+        ok, err = _netsh(["advfirewall", "firewall", "add", "rule",
+                          f"name={SCHED_RULE}", "dir=in", "action=block",
+                          "protocol=TCP", f"localport={port}"])
+        active = _scheduled_rule_active(port)
+        if active:
+            config["rdpsched_blocked"] = True
+            save_config()
+            send_message(rtl(f" Outside hours RDP ({spec}) — I closed the port {port}"))
+        elif active is None and ok:
+            # The add command succeeded but the effective rule could not be
+            # verified. Record the intent so the reopen path still runs, but do
+            # not announce a closure that was not proven.
+            config["rdpsched_blocked"] = True
+            save_config()
+            print("[schedule] close rule could not be verified; will verify before reopening")
+        else:
+            print("[schedule] failed to close RDP" + (f": {err}" if err else ""))
     elif in_hours and blocked_flag:
         _netsh(["advfirewall", "firewall", "delete", "rule", f"name={SCHED_RULE}"])
         # Verify that the rule has actually been deleted — He was recording "Open" The rule remains in use
         # And don’t try again (The sign is flipped to open)
-        r = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             f"(Get-NetFirewallRule -DisplayName '{SCHED_RULE}' "
-             "-ErrorAction SilentlyContinue).Count"],
-            capture_output=True, timeout=60, creationflags=NO_WINDOW)
-        if _decode_out(r.stdout).strip() in ("", "0"):
+        # A failed or unreadable query is not proof that the port is open.
+        active = _scheduled_rule_active(port)
+        if active == 0:
             config["rdpsched_blocked"] = False
             save_config()
             send_message(rtl(f"Hours started RDP ({spec}) — I opened the port {port}"))
+        elif active is None:
+            print("[schedule] Failed to verify the lockout rule removal - Try again next session")
         else:
             print("[schedule] Failed to delete lockout rule - Try again next session")
 
