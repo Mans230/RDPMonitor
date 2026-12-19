@@ -45,7 +45,9 @@ _BASE_CONFIG = {
 
 class AlertStatusProjectionTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        runtime = ROOT / "test-runtime"
+        runtime.mkdir(exist_ok=True)
+        self._tmp = tempfile.TemporaryDirectory(dir=runtime)
         self.addCleanup(self._tmp.cleanup)
         self.config = dict(_BASE_CONFIG)
         p1 = mock.patch.object(wc, "RDPDIR", self._tmp.name)
@@ -56,6 +58,14 @@ class AlertStatusProjectionTests(unittest.TestCase):
 
     def write_config(self, extra=None):
         (Path(self._tmp.name) / "config.json").write_text(json.dumps(dict(self.config, **(extra or {}))))
+
+    def test_partial_sample_has_no_synthetic_readings(self):
+        self.write_config()
+        status = self.run_projection(ts=True, cpu="invalid", ram=[1], disks=1)
+        self.assertEqual(status["ts"], 0)
+        self.assertIsNone(status["cpu"])
+        self.assertIsNone(status["ram"])
+        self.assertEqual(status["disks"], {})
 
     def run_projection(self, **overrides):
         """Returns the projection dict, or None when the projection fails closed."""

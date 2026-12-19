@@ -574,18 +574,23 @@ def _policy_number(cfg, config_key, upper):
 
 
 def alert_status_projection(snapshot):
-    """Project only phone-readable policy and measurements. Invalid policy raises ValueError."""
+    """Project only app-readable policy and measurements. Invalid policy raises ValueError."""
     cfg = rdpm_config()
     if not isinstance(cfg, dict):
         raise ValueError("invalid alert policy")
     policy = {name: _policy_number(cfg, key, upper) for name, key, upper in _POLICY_KEYS}
     now = time.time()
-    ts = snapshot.get("ts")
-    ts = int(ts) if isinstance(ts, (int, float)) and ts > 0 else 0
-    cpu = _finite_number((snapshot.get("cpu") or {}).get("pct"))
-    ram = _finite_number((snapshot.get("ram") or {}).get("pct"))
+    ts = _finite_number(snapshot.get("ts"))
+    ts = int(ts) if ts and ts > 0 else 0
+
+    def usage(key):
+        reading = snapshot.get(key)
+        return _finite_number(reading.get("pct")) if isinstance(reading, dict) else None
+
+    cpu, ram = usage("cpu"), usage("ram")
     disks = {}
-    for d in snapshot.get("disks") or []:
+    entries = snapshot.get("disks")
+    for d in entries if isinstance(entries, (tuple, list)) else ():
         if not isinstance(d, dict) or not d.get("mount"):
             continue
         pct = _finite_number(d.get("pct"))
@@ -2763,7 +2768,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {'error': 'This app session has monitoring access only.'})
         if u.path == "/api/stats" and (parse_qs(u.query).get("view") or [""])[0] == "alert-status":
             try:
-                status = alert_status_projection(LIVE)
+                with _lock:
+                    sample = dict(LIVE)
+                status = alert_status_projection(sample)
             except (ValueError, TypeError, OverflowError):
                 return self._json(503, {"error": "Alert status unavailable."})
             return self._json(200, status)

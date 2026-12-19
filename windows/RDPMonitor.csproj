@@ -1,0 +1,69 @@
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <PlatformTarget>x64</PlatformTarget>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>RDPMonitor</AssemblyName>
+    <RootNamespace>RdpMonitor.Desktop</RootNamespace>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <OutputPath>bin\$(Configuration)\2.1.0\</OutputPath>
+    <Optimize Condition="'$(Configuration)' == 'Release'">true</Optimize>
+    <DebugSymbols Condition="'$(Configuration)' == 'Debug'">true</DebugSymbols>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Monitor.ico</ApplicationIcon>
+    <ProjectGuid>{E0D7A505-5061-4727-84AB-C8D2BAAA4230}</ProjectGuid>
+    <LangVersion>5</LangVersion>
+    <CodePage>65001</CodePage>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Security" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="System.Xml" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+  </ItemGroup>
+  <ItemGroup>
+    <Resource Include="Fonts\geist.ttf"/>
+    <Resource Include="Fonts\geistmono.ttf"/>
+    <Compile Include="Operations.cs"/>
+    <Compile Include="Transfers.cs"/>
+    <ApplicationDefinition Include="App.xaml" />
+    <Page Include="MainWindow.xaml" />
+    <Page Include="Theme.xaml" />
+    <EmbeddedResource Include="AndroidCatalog.json"><LogicalName>AndroidCatalog.json</LogicalName></EmbeddedResource>
+    <Compile Include="Catalog.cs" />
+    <Compile Include="Appearance.cs" />
+    <Compile Include="DesktopInstall.cs" />
+    <EmbeddedResource Include="README.md"><LogicalName>Install.README.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\LICENSE"><LogicalName>Install.LICENSE</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Fonts\Geist-OFL.txt"><LogicalName>Install.Geist-OFL.txt</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Fonts\GeistMono-OFL.txt"><LogicalName>Install.GeistMono-OFL.txt</LogicalName></EmbeddedResource>
+    <Compile Include="DesktopViews.cs" />
+    <Compile Include="Workspace.cs" />
+    <Compile Include="Demo.cs" />
+    <Compile Include="App.xaml.cs"><DependentUpon>App.xaml</DependentUpon></Compile>
+    <Compile Include="MainWindow.xaml.cs"><DependentUpon>MainWindow.xaml</DependentUpon></Compile>
+    <Compile Include="MonitorView.cs" />
+    <Compile Include="ServerView.cs" />
+    <Compile Include="MonitorSession.cs" />
+    <Compile Include="HistoryChart.cs" />
+    <Compile Include="DesktopAlerts.cs" />
+    <Compile Include="ServerAlerts.cs" />
+    <Compile Include="Models.cs" />
+    <Compile Include="LocalSampler.cs" />
+    <Compile Include="SuiteReader.cs" />
+    <Compile Include="PanelClient.cs" />
+    <Compile Include="Settings.cs" />
+    <None Include="Monitor.ico" />
+    <None Include="app.manifest" />
+  </ItemGroup>
+  <Import Project="$(MSBuildBinPath)\Microsoft.CSharp.targets" />
+</Project>
