@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="google_widget_name">RDPMonitor · Fleet</string>
+    <string name="google_widget_open">Open RDPMonitor</string>
+    <string name="google_widget_counts">%1$d of %2$d online · %3$d open</string>
+    <string name="google_widget_stamp">Snapshot · %1$s</string>
+</resources>

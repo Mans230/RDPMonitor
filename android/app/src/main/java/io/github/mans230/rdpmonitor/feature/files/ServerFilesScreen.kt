@@ -8,7 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -35,6 +35,7 @@ internal sealed class Transfer(val temp: File) {
     class Upload(temp: File, val root: TransferRoot, val path: String, val input: Uri) : Transfer(temp) {
         var name: String? = null
         var id: String? = null
+        var stagedSize: Long? = null
     }
 }
 
@@ -42,57 +43,64 @@ internal data class Progress(val current: Long = 0, val total: Long? = null) {
     val fraction get() = total?.takeIf { it > 0 }?.let { (current.toDouble() / it).toFloat().coerceIn(0f, 1f) }
 }
 
-/**
- * The action that actually clears a server state, so a denied or unconfigured page is never a dead
- * end. Labels match the management screen so one action reads the same everywhere.
- */
-private enum class FilesFix(val label: String) { SignIn("Sign in again"), Administration("Approve administration for this server"), Refresh("Check again") }
-
-private data class FilesNotice(val headline: String, val detail: String, val fixes: List<FilesFix>)
-
-/**
- * One honest line per server state. An unconfigured server, a session this server denies and a
- * monitoring grant that can only read are different situations with different fixes.
- */
-private fun filesNotice(info: DataResult<TransferLimits>?, administration: Boolean): FilesNotice = when {
-    info == null -> FilesNotice("Checking transfers", "Reading this server's transfer settings.", listOf(FilesFix.Refresh))
-    info is DataResult.Ready -> FilesNotice("No transfer folders are available",
-        "The Windows owner has to prepare the dedicated transfer folder before files can be listed.", listOf(FilesFix.Refresh))
-    info is DataResult.SignInRequired -> FilesNotice("Session ended", "Sign in again to use this server's files.", listOf(FilesFix.SignIn))
-    info is DataResult.PairingUnavailable -> FilesNotice("Transfers are not enabled here",
-        "This server has no file-transfer API. On Windows, create the transfer folder, enable mobile file transfers and restart the panel.",
-        listOf(FilesFix.Refresh))
-    info is DataResult.Failed -> FilesNotice(info.message,
-        if (administration) "This server refused the file request. Nothing was transferred."
-        else "A monitoring connection can browse and download only. Uploading or changing files needs an owner-approved administration connection.",
-        if (administration) listOf(FilesFix.Refresh) else listOf(FilesFix.Administration, FilesFix.Refresh))
-    else -> FilesNotice("Transfers are unavailable", "This server refused the file request. Nothing was transferred.", listOf(FilesFix.Refresh))
+@Composable
+private fun FilesRecovery(result: DataResult<*>?, administration: Boolean, onSignIn: () -> Unit,
+                          onAdministration: () -> Unit, retry: () -> Unit) {
+    CossPanel(inset = 12.dp) {
+        when (result) {
+            null -> {
+                Text("Checking transfers")
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                return@CossPanel
+            }
+            DataResult.SignInRequired -> {
+                Text("Session ended")
+                CossButton(onClick = onSignIn) { Text("Sign in again") }
+                return@CossPanel
+            }
+            DataResult.PairingUnavailable, is DataResult.Ready -> {
+                Text("Transfers unavailable")
+                Text("On Windows, enable file transfers and set up mobile-transfers. Older servers may need an update.", color = Muted)
+            }
+            is DataResult.Failed -> {
+                Text(result.message)
+                if (result.accessDenied) {
+                    if (administration) CossButton(onClick = onSignIn) { Text("Sign in again") }
+                    else CossButton(onClick = onAdministration) { Text("Request administration") }
+                }
+            }
+        }
+        CossTextButton(onClick = retry) { Text("Check again") }
+    }
 }
 
 @Composable
-internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
-    val client = remember(state.selected?.id, state.connected, state.demo, state.administration) {
+internal fun ServerFilesScreen(state: AppState, model: RdpViewModel, focus: SearchHit? = null,
+    onFocusConsumed: () -> Unit = {}) {
+    val client = remember(state.selected?.id, state.selected?.origin, state.connected, state.demo, state.administration) {
         if (state.connected && !state.demo) model.filesConnection() else null
     }
     if (client == null) {
         Notice(if (state.demo) "Connect to a real server to transfer files." else "Reconnect to open server files.")
-    } else key(state.selected?.id) {
-        ConnectedFiles(client, state.administration, model)
+    } else key(client) {
+        ConnectedFiles(client, state.administration, { model.reconnect() }, { model.reconnect(management = true) },
+            focus = focus, onFocusConsumed = onFocusConsumed)
     }
 }
 
-@Composable private fun ConnectedFiles(client: PanelApi.FilesConnection, administration: Boolean, model: RdpViewModel) {
+@Composable internal fun ConnectedFiles(client: PanelApi.FilesConnection, administration: Boolean, onSignIn: () -> Unit, onAdministration: () -> Unit,
+    focus: SearchHit? = null, onFocusConsumed: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var reload by remember { mutableIntStateOf(0) }
-    var recheck by remember { mutableIntStateOf(0) }
     var limits by remember { mutableStateOf<DataResult<TransferLimits>?>(null) }
-    var root by remember { mutableStateOf<TransferRoot?>(null) }
+    val transferLimits = (limits as? DataResult.Ready)?.value
+    val root = transferLimits?.roots?.firstOrNull()
     var path by remember { mutableStateOf("") }
-    var entries by remember { mutableStateOf<List<TransferEntry>>(emptyList()) }
-    var nextCursor by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(false) }
+    var listing by remember(root, path) { mutableStateOf<DataResult<TransferPage>?>(null) }
+    var cursor by remember(root, path) { mutableStateOf<String?>(null) }
+    val page = (listing as? DataResult.Ready)?.value
+    val loading = listing == null || cursor != null
+    var searchMatch by remember { mutableStateOf<SearchHit?>(null) }
     var busy by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf<Transfer?>(null) }
     var chooseDownload by remember { mutableStateOf<TransferEntry?>(null) }
@@ -107,16 +115,8 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
         progressFlow.value = Progress()
     }
 
-    fun runFix(fix: FilesFix) {
-        when (fix) {
-            FilesFix.SignIn -> model.reconnect()
-            FilesFix.Administration -> model.reconnect(management = true)
-            FilesFix.Refresh -> { clearResult(); recheck++ }
-        }
-    }
-
     fun runTransfer(task: Transfer) {
-        val allowed = (limits as? DataResult.Ready)?.value
+        val allowed = transferLimits
         if (busy || allowed == null) {
             task.temp.delete()
             return
@@ -140,8 +140,8 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
             if (result is DataResult.Ready) {
                 resultMessage = if (task is Transfer.Download) "Download saved." else "Upload complete."
                 draft = null
-                if (task is Transfer.Upload) reload++
-            } else resultMessage = transferMessage(result, limits is DataResult.Ready)
+                if (task is Transfer.Upload) listing = null
+            } else resultMessage = transferMessage(result)
         }
     }
 
@@ -163,58 +163,60 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
     }
 
     draft?.let { task -> DisposableEffect(task) { onDispose { task.temp.delete() } } }
-    LaunchedEffect(client, recheck) {
-        limits = client.limits()
-        root = (limits as? DataResult.Ready)?.value?.roots?.firstOrNull()
+    LaunchedEffect(client, limits == null) {
+        if (limits == null) limits = client.limits()
     }
-
-    suspend fun load(active: TransferRoot, directory: String, cursor: String? = null) {
-        loading = true
-        error = null
-        try {
-            when (val page = client.folder(active.id, directory, cursor)) {
-                is DataResult.Ready -> {
-                    entries = (if (cursor == null) page.value.entries else entries + page.value.entries).distinctBy { it.path }
-                    nextCursor = page.value.nextCursor?.takeUnless { it == cursor }
-                }
-                else -> error = transferMessage(page, limits is DataResult.Ready)
-            }
-        } finally { loading = false }
-    }
-    LaunchedEffect(client, root, path, reload) {
-        entries = emptyList()
-        nextCursor = null
-        root?.let { load(it, path) }
-    }
-
     val active = root
-    val transferLimits = (limits as? DataResult.Ready)?.value
-    if (active == null || transferLimits == null) {
-        val files = filesNotice(limits, administration)
-        CossPanel(inset = 12.dp) {
-            Text(files.headline, style = MaterialTheme.typography.titleMedium)
-            Text(files.detail, color = Muted, style = MaterialTheme.typography.bodySmall)
-            files.fixes.forEach { fix -> CossTextButton(onClick = { runFix(fix) }) { Text(fix.label) } }
-        }
+    if (active == null) {
+        FilesRecovery(limits, administration, onSignIn, onAdministration) { limits = null }
         return
+    }
+
+    LaunchedEffect(root, focus) {
+        val hit = focus?.takeIf { it.kind == SearchKind.File } ?: return@LaunchedEffect
+        if (hit.root != null && hit.root != active.id) { onFocusConsumed(); return@LaunchedEffect }
+        val target = hit.path.orEmpty()
+        path = if (hit.folder) target else target.substringBeforeLast('/', "")
+        searchMatch = hit
+        onFocusConsumed()
+    }
+
+    LaunchedEffect(client, active, path, cursor, listing == null) {
+        if (!loading) return@LaunchedEffect
+        val next = cursor
+        val result = client.folder(active.id, path, next)
+        listing = if (result is DataResult.Ready) {
+            val entries = (page?.entries.orEmpty() + result.value.entries).distinctBy { it.path }
+            DataResult.Ready(TransferPage(entries, result.value.nextCursor?.takeUnless { it == next }))
+        } else result
+        cursor = null
     }
 
     fun goUp() {
         clearResult()
+        searchMatch = null
         path = path.substringBeforeLast('/', "")
     }
     BackHandler(enabled = path.isNotEmpty() && draft == null) { goUp() }
 
+    if (listing != null && page == null && draft == null) {
+        if (path.isNotEmpty()) CossTextButton(onClick = ::goUp) { Text("Up one folder") }
+        val failure = if (listing == DataResult.PairingUnavailable)
+            DataResult.Failed("Folder unavailable. Check the folder on Windows.") else listing
+        FilesRecovery(failure, administration, onSignIn, onAdministration) { listing = null }
+        return
+    }
     CossPanel(inset = 12.dp) {
         Text(if (path.isBlank()) active.name else path.replace("/", " / "), style = MaterialTheme.typography.bodyMedium)
-        if (!active.canUpload) {
+        searchMatch?.let { Text("Opened from search: ${it.title}", color = Muted, style = MaterialTheme.typography.bodySmall) }
+        if (page != null && !active.canUpload) {
             Text("Read-only access. Uploading needs an owner-approved administration connection.",
                 color = Muted, style = MaterialTheme.typography.bodySmall)
-            CossTextButton(onClick = { runFix(FilesFix.Administration) }) { Text(FilesFix.Administration.label) }
+            if (!administration) CossTextButton(onClick = onAdministration) { Text("Request administration") }
         }
         if (path.isNotEmpty()) CossTextButton(onClick = ::goUp, enabled = !busy && draft == null) { Text("Up one folder") }
-        if (active.canUpload) CossButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy && draft == null) { Text("Upload file") }
-        CossTextButton(onClick = { clearResult(); reload++ }, enabled = !busy && !loading) { Text("Refresh folder") }
+        if (page != null && active.canUpload) CossButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !loading && !busy && draft == null) { Text("Upload file") }
+        CossTextButton(onClick = { clearResult(); listing = null }, enabled = !busy && !loading && draft == null) { Text("Refresh folder") }
     }
 
     if (busy || draft != null || resultMessage != null) CossPanel(inset = 12.dp) {
@@ -238,17 +240,18 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
         }
     }
 
-    error?.let { Notice(it, true) }
-    if (loading && entries.isEmpty()) Text("Loading folder.", color = Muted)
-    else if (entries.isEmpty() && error == null) Text("This folder is empty.", color = Muted)
+    val entries = page?.entries.orEmpty()
+    if (loading && entries.isEmpty()) LoadingList(Modifier.padding(vertical = 8.dp))
+    else if (entries.isEmpty()) EmptyState("Folder is empty", "This server folder has no files to show.")
     else if (entries.isNotEmpty()) CossPanel(modifier = pageMotion(path, fade = false), inset = 12.dp) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
-            items(entries, key = { it.path }) { entry ->
-                Column {
+            itemsIndexed(entries, key = { _, entry -> entry.path }) { index, entry ->
+                Column(Modifier.staggered(index, maxIndex = 7)) {
                     DirectoryRow(entry.name) {
                         if (busy || draft != null || loading) return@DirectoryRow
                         if (entry.folder) {
                             clearResult()
+                            searchMatch = null
                             path = entry.path
                         } else if (entry.size == null || entry.size !in 0..transferLimits.maxBytes) {
                             resultMessage = "This file is unavailable or exceeds the transfer limit."
@@ -263,8 +266,10 @@ internal fun ServerFilesScreen(state: AppState, model: RdpViewModel) {
                 }
             }
         }
-        nextCursor?.let { cursor ->
-            CossTextButton(enabled = !loading && !busy, onClick = { val directory = path; scope.launch { load(active, directory, cursor) } }) { Text("Load more") }
+        page?.nextCursor?.let { next ->
+            CossTextButton(enabled = !loading && draft == null, onClick = { cursor = next }) {
+                Text(if (loading) "Loading more..." else "Load more")
+            }
         }
     }
 }
@@ -285,7 +290,7 @@ private suspend fun download(client: PanelApi.FilesConnection, resolver: Content
 internal suspend fun upload(client: PanelApi.FilesConnection, resolver: ContentResolver, task: Transfer.Upload,
     limits: TransferLimits, progress: MutableStateFlow<Progress>): DataResult<Unit> {
     if (task.name == null) {
-        val name = withContext(Dispatchers.IO) {
+        val staged = withContext(Dispatchers.IO) {
             val filename = resolver.query(task.input, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: error("No document name.")
             require(filename.isNotBlank())
@@ -302,13 +307,18 @@ internal suspend fun upload(client: PanelApi.FilesConnection, resolver: ContentR
                         if (size > limits.maxBytes) return@withContext null
                         out.write(buffer, 0, count)
                     }
+                    filename to size
                 }
             }
-            filename
         } ?: return DataResult.Failed("This file exceeds the transfer limit.")
-        task.name = name
+        task.name = staged.first
+        task.stagedSize = staged.second
     }
-    val size = task.temp.length()
+    if (!task.temp.isFile) return DataResult.Failed("The staged upload is missing. Select the file again.")
+    val expectedSize = task.stagedSize ?: task.temp.length().also { task.stagedSize = it }
+    if (task.temp.length() != expectedSize)
+        return DataResult.Failed("The staged upload is incomplete. Select the file again.")
+    val size = expectedSize
     if (size > limits.maxBytes) return DataResult.Failed("This file exceeds the transfer limit.")
     suspend fun beginUpload(): DataResult<RemoteUpload> =
         when (val started = client.startUpload(task.root.id, task.path, task.name.orEmpty(), size)) {
@@ -363,14 +373,8 @@ internal suspend fun upload(client: PanelApi.FilesConnection, resolver: ContentR
     return DataResult.Ready(Unit)
 }
 
-/**
- * One honest line per transfer failure. Once this server has answered the transfer API, a later
- * "unavailable" reply means the file, folder or upload record is gone, not that transfers are missing.
- */
-private fun transferMessage(result: DataResult<*>, apiPresent: Boolean) = when (result) {
-    DataResult.PairingUnavailable -> if (apiPresent)
-        "The requested file, folder or upload is no longer available. Refresh the folder and try again."
-        else "This server does not offer file transfers yet."
+private fun transferMessage(result: DataResult<*>) = when (result) {
+    DataResult.PairingUnavailable -> "File or transfer unavailable. Refresh the folder and try again."
     DataResult.SignInRequired -> "Reconnect to the server to use its files."
     is DataResult.Failed -> result.message
     is DataResult.Ready -> ""

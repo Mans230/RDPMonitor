@@ -2,7 +2,7 @@ package io.github.mans230.rdpmonitor.feature.more
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -70,6 +70,6 @@ private val detailsJson = Json { prettyPrint = true }
     }
     if (cards.size > 4) {
         render(cards.first())
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) { items(cards.drop(1)) { card -> render(card); HorizontalDivider(color = Rule) } }
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) { itemsIndexed(cards.drop(1)) { index, card -> Column(Modifier.staggered(index, maxIndex = 7)) { render(card) }; HorizontalDivider(color = Rule) } }
     } else cards.forEach { render(it) }
 }

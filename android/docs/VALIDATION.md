@@ -1,3 +1,55 @@
+# P0 integration validation — 2026-12-01
+
+Integrated branch: `p0-integration`, based on `origin/feat/android-liquid-glass` (0.12.1).
+
+- `:app:assembleDebug :app:testDebugUnitTest :app:lintDebug`: BUILD SUCCESSFUL.
+- Android JVM suite: 177 tests, 0 failures, 0 errors.
+- Android lint: 0 errors, 57 advisory warnings.
+- Signed release: `:app:assembleRelease` with a temporary test keystore
+  succeeded; APK Signature Scheme v2 verified. Package
+  `io.github.mans230.rdpmonitor`, versionCode 18, versionName 0.12.1.
+- Missing-signing-material `assembleRelease` fails with the configured
+  `ANDROID_KEYSTORE_*` message; debug builds remain signing-free.
+- Focused server tests: 57 passed (`test_mobile_pairing`,
+  `test_mobile_invitations`, `test_bridge_diagnostics`, `test_pair_phone`,
+  `test_panel_setup`, `test_alert_status_projection`).
+- Full Python suite: 466 tests, 2 skipped, 1 failure and 3 errors. The
+  `test_mobile_messages` failure reproduces on the unmodified `p0-release`
+  baseline; the `test_suite_update` errors require an Administrator/SYSTEM
+  runtime. Neither is caused by the P0 changes.
+
+Not verified: physical-device navigation/Keystore/Passkey/Tailscale acceptance,
+real background-delivery timing, notification permission UX on Android 13+,
+release-key OAuth registration, and a production signed artifact. The release
+APK used a disposable test key and must not be distributed.
+
+# Signed release validation
+
+From `android`, configure the four signing environment variables described in
+[Signed releases](../README.md#signed-releases), then run:
+
+```powershell
+.\gradlew.bat --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+.\scripts\build-release.ps1
+& "$env:ANDROID_HOME\build-tools\36.0.0\apksigner.bat" verify --verbose --print-certs app\build\outputs\apk\release\app-release.apk
+jarsigner -verify -strict -verbose -certs app\build\outputs\bundle\release\app-release.aab
+```
+
+For an explicit version, run `.\scripts\build-release.ps1 -VersionCode 19
+-VersionName '0.12.2'` or `.\gradlew.bat --no-daemon :app:assembleRelease
+:app:bundleRelease -PversionCode=19 -PversionName=0.12.2`. Verify the
+certificate fingerprint against the intended release key. A self-signed
+certificate may cause `jarsigner -strict` to report trust warnings; inspect
+the signature and fingerprint rather than treating an untrusted signer as a
+valid production identity. Check a missing-signing-material build fails and a
+debug build still works. On a device, exercise serialization-backed API data,
+Compose navigation, HTTPS with OkHttp, browser handoff and credential sign-in
+in the minified APK; a successful R8 build alone does not prove runtime behavior.
+
+The Android OAuth client for release package `io.github.mans230.rdpmonitor`
+must be registered with the SHA-1 of the certificate signing the installed
+release APK. Store signing and app-store signing keys can differ.
+
 # Foundation validation — 2026-11-25
 
 Branch: `feature/android-companion`. Scope: Android companion only.

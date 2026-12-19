@@ -106,7 +106,7 @@ private val LocalBackdrop = staticCompositionLocalOf { Backdrop() }
 }
 
 /** Repaint only the matching wallpaper region and blur that layer, never foreground content. */
-@Composable fun GlassSurface(modifier: Modifier = Modifier, radius: Dp = 14.dp, blur: Dp = 18.dp, content: @Composable () -> Unit) {
+@Composable fun GlassSurface(modifier: Modifier = Modifier, radius: Dp = LiquidRadius.Panel, blur: Dp = 18.dp, content: @Composable () -> Unit) {
     val backdrop = LocalBackdrop.current
     val shape = RoundedCornerShape(radius)
     var position by remember { mutableStateOf(Offset.Zero) }

@@ -1,4 +1,5 @@
 .gradle/
+.app-studio/
 .kotlin/
 **/build/
 local.properties

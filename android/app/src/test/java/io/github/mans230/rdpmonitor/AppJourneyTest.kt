@@ -21,14 +21,50 @@ import org.robolectric.shadows.ShadowDialog
 import java.io.File
 
 /** Real Compose screens and callbacks, isolated app storage, no server credentials/network actions. */
+internal fun androidx.compose.ui.test.junit4.AndroidComposeTestRule<*, MainActivity>.enterPrivateTools() {
+    if (BuildConfig.DIRECT_PHONE) {
+        onAllNodesWithText("Windows VM").assertCountEquals(1)
+        onNodeWithText("Private server connections").performScrollTo().performClick()
+        onNodeWithText("Windows VM").assertDoesNotExist()
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w390dp-h844dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AppJourneyTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @org.junit.Before fun enterTools() = ui.enterPrivateTools()
     private val model get() = ViewModelProvider(ui.activity)[RdpViewModel::class.java]
 
     private fun preview() { ui.runOnIdle { model.preview() }; ui.waitForIdle() }
+
+    @Test fun installedLauncherHasOneWorkspace() {
+        val context = ui.activity
+        val pm = context.packageManager
+        val launcher = pm.getLaunchIntentForPackage(context.packageName)
+        org.junit.Assert.assertEquals(MainActivity::class.java.name, launcher?.component?.className)
+        if (BuildConfig.GOOGLE_MONITOR) {
+            val activities = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_ACTIVITIES).activities
+            org.junit.Assert.assertFalse(requireNotNull(activities).any { it.name.endsWith(".GoogleMonitorActivity") })
+        }
+    }
+
+    @Test fun originalEntryKeepsGoogleVmsAvailableWithoutGrantingServerAccess() {
+        ui.onNodeWithText("Continue without Google").performClick()
+        ui.onNodeWithText("Explore offline demo").assertDoesNotExist()
+        if (BuildConfig.GOOGLE_MONITOR && BuildConfig.RELAY_ORIGIN.isBlank()) {
+            ui.onNodeWithText("Linked VMs").performSemanticsAction(SemanticsActions.OnClick)
+            ui.waitUntil(10000) { ui.onAllNodesWithText("Continue with Google").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("Linked VMs").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Go back").performClick()
+            ui.onNodeWithText("Linked VMs").assertExists()
+            ui.runOnIdle {
+                org.junit.Assert.assertNull(org.robolectric.Shadows.shadowOf(ui.activity).nextStartedActivity)
+            }
+        }
+        ui.runOnIdle { check(!model.state.value.connected && model.state.value.snapshot == null) }
+    }
     private fun workspace(text: String) {
         ui.onNodeWithTag("app-content").performScrollToNode(hasText(text))
         ui.onNodeWithText(text).assertIsDisplayed()
@@ -40,8 +76,12 @@ class AppJourneyTest {
         ui.waitForIdle()
     }
     private fun dock(label: String) {
+        if (label in setOf("Protection", "Backups")) {
+            dock("Manage"); workspace(label); ui.onNodeWithText(label).performClick(); return
+        }
+        val tab = if (label == "More") "Manage" else label
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
-        ui.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(hasTestTag("section-navigation"))).performClick()
+        ui.onNode(hasText(tab) and hasClickAction() and hasAnyAncestor(hasTestTag("section-navigation"))).performClick()
     }
     private fun screenshot(name: String) {
         ui.waitForIdle()
@@ -58,6 +98,18 @@ class AppJourneyTest {
         output.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun phoneAlertsInPreviewCannotStartMonitoring() {
+        preview(); dock("More"); workspace("Alerts")
+        ui.onNodeWithText("Alerts").performClick()
+        ui.onNodeWithTag("page-title-Alerts").assertIsDisplayed()
+        ui.onNodeWithText("Enable background alerts").assertIsNotEnabled()
+        ui.onNodeWithText("Send test notification").assertIsNotEnabled()
+        screenshot("390-phone-alerts")
+        workspace("Server Telegram alert settings")
+        ui.onNodeWithText("Server Telegram alert settings").performClick()
+        ui.onNodeWithTag("page-title-Settings & alerts").assertIsDisplayed()
+    }
+
     @Test fun bottomNavigationRemainsReachableDuringFlingAndRapidSwitches() {
         preview()
         dock("More")
@@ -66,7 +118,7 @@ class AppJourneyTest {
         dock("Backups")
         ui.onNodeWithTag("app-content").performScrollToIndex(0)
         dock("Protection"); dock("Overview"); dock("More"); dock("Overview")
-        ui.onNodeWithTag("page-title-Server overview").assertIsDisplayed()
+        ui.onNodeWithTag("page-title-Overview").assertIsDisplayed()
         val content = ui.onNodeWithTag("app-content").fetchSemanticsNode().boundsInRoot
         val navigation = ui.onNodeWithTag("section-navigation").fetchSemanticsNode().boundsInRoot
         check(content.bottom <= navigation.top + 1f)
@@ -76,13 +128,13 @@ class AppJourneyTest {
         preview()
         ui.onNodeWithContentDescription("Server connections").performClick()
         ui.onNodeWithContentDescription("Go back").assertIsDisplayed().performClick()
-        ui.onNodeWithText("Server overview").assertExists()
+        ui.onNodeWithTag("page-title-Overview").assertExists()
         ui.runOnIdle { check(model.state.value.demo); check(!model.state.value.connectionScreen) }
         screenshot("390-overview")
     }
     @Test fun defaultHeadingsHaveVisibleInkOnTransparentDarkSurfaces() {
         preview()
-        val bounds = ui.onNodeWithTag("page-title-Server overview").fetchSemanticsNode().boundsInRoot
+        val bounds = ui.onNodeWithTag("page-title-Overview").fetchSemanticsNode().boundsInRoot
         lateinit var bitmap: Bitmap
         ui.runOnIdle { val view = ui.activity.window.decorView; bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888); view.draw(Canvas(bitmap)) }
         var readable = 0
@@ -94,34 +146,33 @@ class AppJourneyTest {
         }
         check(readable > 15) { "Dark default text became invisible on the transparent app surface." }
     }
-    @Test fun welcomeAndGoogleAreSeparateCleanPagesWithBackNavigation() {
-        ui.onNodeWithText("Get started").assertIsDisplayed()
-        ui.onNodeWithText("Continue with Google").assertDoesNotExist()
+    @Test fun welcomeOffersBothChoicesWithoutGrantingAccess() {
+        ui.onNodeWithText("Continue without Google").assertIsDisplayed()
+        ui.onNodeWithText("Continue with Google").assertIsDisplayed()
         ui.onNodeWithText("Explore offline demo").assertDoesNotExist()
         screenshot("390-welcome")
-        ui.onNodeWithText("Get started").performClick()
-        ui.onNodeWithText("Continue with Google").assertIsDisplayed()
-        ui.onNodeWithText("Use a private workspace without Google").assertDoesNotExist()
-        screenshot("390-google-signin")
-        ui.onNodeWithContentDescription("Go back").performClick()
-        ui.onNodeWithText("Get started").assertIsDisplayed()
         ui.runOnIdle { check(!model.state.value.connected); check(model.state.value.review == null) }
     }
-    @Test fun connectorsAreIsolatedBetweenGoogleAccountsAndLegacyPrivateWorkspace() {
+    @Test fun localOwnerSurvivesWorkspaceChangesWithoutSharingSavedServers() {
         val preferences = ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
         val store = DeviceStore(ui.activity)
         ui.runOnIdle {
             preferences.edit().clear().commit()
             store.save(ServerProfile(id = "legacy", name = "Private connector", origin = "https://private.tail.ts.net"))
+            check(store.useLocalOwner())
+            val local = checkNotNull(store.accountOwner())
+            java.util.UUID.fromString(local.removePrefix("local:"))
+            check(DeviceStore(ui.activity).accountOwner() == local)
+            check(store.profiles().single().id == "legacy")
             preferences.edit().putString("connector_owner", "google-subject-one").commit()
             check(store.profiles().isEmpty())
             store.save(ServerProfile(id = "first", name = "Account one", origin = "https://one.tail.ts.net"))
             preferences.edit().putString("connector_owner", "google-subject-two").commit()
             check(store.profiles().isEmpty())
+            check(store.useLocalOwner())
+            check(store.accountOwner() == local && store.profiles().single().id == "legacy")
             preferences.edit().putString("connector_owner", "google-subject-one").commit()
             check(store.profiles().single().id == "first")
-            preferences.edit().clear().commit()
-            check(store.profiles().single().id == "legacy")
         }
     }
 
@@ -138,13 +189,13 @@ class AppJourneyTest {
                     ui.onNodeWithTag("app-content").performScrollToIndex(0)
                     screenshot("$width-contextual-more-$theme")
                 }
-                if (feature !in setOf(Feature.Processes, Feature.RdpAccess, Feature.Commands, Feature.Settings)) {
+                if (feature !in setOf(Feature.Protection, Feature.Backups, Feature.RdpAccess, Feature.Cloud, Feature.Commands, Feature.Updates, Feature.Access, Feature.Settings)) {
                     workspace("Advanced tools")
                     ui.onNodeWithText("Advanced tools").performClick()
                 }
                 ui.onNodeWithTag("app-content").performScrollToNode(hasTestTag("feature-${feature.name}"))
                 ui.onNodeWithTag("feature-${feature.name}").performClick()
-                ui.onNodeWithTag("page-title-Server overview").assertDoesNotExist()
+                ui.onNodeWithTag("page-title-Overview").assertDoesNotExist()
                 ui.onNodeWithTag("page-title-${feature.title}").assertIsDisplayed()
                 ui.onNodeWithTag("page-title-${feature.title}").assertIsDisplayed()
                 alignWorkspace(ui.onNodeWithTag("page-title-${feature.title}"))
@@ -172,7 +223,7 @@ class AppJourneyTest {
         ui.onNodeWithText("Server functions").assertDoesNotExist()
         dock("Backups")
         ui.onNodeWithTag("page-title-Backups").assertIsDisplayed()
-        ui.onNodeWithTag("page-title-Server overview").assertDoesNotExist()
+        ui.onNodeWithTag("page-title-Overview").assertDoesNotExist()
         workspace("Back up selected folders")
         dock("Protection")
         ui.onNodeWithTag("page-title-Protection").assertIsDisplayed()
@@ -182,10 +233,10 @@ class AppJourneyTest {
         workspace("Network & bandwidth")
         ui.onNodeWithText("Network & bandwidth").performClick()
         ui.onNodeWithTag("page-title-Bandwidth").assertIsDisplayed()
-        ui.onNodeWithTag("page-title-Server overview").assertDoesNotExist()
+        ui.onNodeWithTag("page-title-Overview").assertDoesNotExist()
         screenshot("390-bandwidth-page")
         dock("Overview")
-        ui.onNodeWithTag("page-title-Server overview").assertIsDisplayed()
+        ui.onNodeWithTag("page-title-Overview").assertIsDisplayed()
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
     }
 
@@ -204,6 +255,36 @@ class AppJourneyTest {
         ui.onNodeWithTag("running-app-pythonw.exe").performClick()
         ui.onNodeWithText("Working set / installed RAM").assertExists()
         ui.onNodeWithText("Done").performClick()
+    }
+
+    @Test fun storageDisksOpenFromManageWithVolumesFolderSizesAndUnknownWorkingDirectories() {
+        preview()
+        dock("More")
+        workspace("Storage & disks")
+        ui.onNodeWithText("Storage & disks").performClick()
+        ui.onNodeWithTag("page-title-Disk").assertIsDisplayed()
+        ui.onNodeWithText("DISK · SAMPLE DATA").assertExists()
+        ui.onNodeWithTag("disk-volume-0").assertExists()
+        ui.onNodeWithText("Disk performance").assertExists()
+        workspace("What's inside")
+        ui.onNodeWithText("Windows").assertExists()
+        workspace("Process working directories")
+        ui.onNodeWithText("Unknown — access denied").assertExists()
+        screenshot("390-disk")
+        ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("Server tools").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "w768dp-h1024dp-mdpi") fun storageDisksLayoutAtTabletWidth() {
+        preview()
+        dock("More")
+        workspace("Storage & disks")
+        ui.onNodeWithText("Storage & disks").performClick()
+        ui.onNodeWithTag("page-title-Disk").assertIsDisplayed()
+        workspace("Process working directories")
+        ui.onNodeWithText("pythonw.exe").assertExists()
+        screenshot("768-disk")
+        ui.onNodeWithTag("section-navigation").assertIsDisplayed()
     }
 
     @Test fun serverFilesOpenNativelyFromNetworkInDemo() {
@@ -253,7 +334,8 @@ class AppJourneyTest {
         workspace("Memory"); screenshot("320-workspace")
         dock("Overview")
         ui.onNodeWithTag("app-content").performScrollToIndex(0)
-        ui.onNodeWithContentDescription("Appearance").performClick()
+        dock("More"); workspace("Appearance")
+        ui.onNodeWithText("Appearance").performClick()
         ui.onNodeWithText("Choose background image").assertIsDisplayed()
         ui.onNodeWithText("Remove background").assertIsNotEnabled()
         screenshot("320-appearance")
