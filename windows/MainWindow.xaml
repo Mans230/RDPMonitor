@@ -1,0 +1,757 @@
+<Window x:Class="RdpMonitor.Desktop.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:RdpMonitor.Desktop"
+    Title="RDP Monitor" Width="1370" Height="900" MinWidth="720" MinHeight="480"
+    WindowStartupLocation="CenterScreen" Background="{DynamicResource Ground}" Foreground="{DynamicResource Ink}"
+    FontFamily="{StaticResource AppFont}" Typography.NumeralAlignment="Tabular" FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale"
+    PreviewKeyDown="KeyPressed" StateChanged="WindowStateChanged">
+  <Window.Resources>
+    <DataTemplate x:Key="AppRow">
+      <Button Style="{StaticResource TextAction}" HorizontalContentAlignment="Stretch" Height="40"
+              AutomationProperties.Name="{Binding Name}" Click="OpenApplication">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBlock Text="{Binding Name}" ToolTip="{Binding Name}" Foreground="{DynamicResource Ink}" Margin="0,0,14,0"/>
+          <TextBlock Grid.Column="1" Text="{Binding Detail}" Style="{StaticResource Subtle}"/>
+        </Grid>
+      </Button>
+    </DataTemplate>
+    <Style x:Key="AppItem" TargetType="ListBoxItem">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="SessionDot" TargetType="Ellipse">
+      <Setter Property="Width" Value="7"/>
+      <Setter Property="Height" Value="7"/>
+      <Setter Property="Margin" Value="2,0,13,0"/>
+      <Setter Property="Fill" Value="{DynamicResource Muted}"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding Active}" Value="True">
+          <Setter Property="Fill" Value="{DynamicResource Good}"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <DataTemplate x:Key="Drive">
+      <StackPanel Margin="0,10,0,4">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Right" Style="{StaticResource Number}" Text="{Binding Usage}"/>
+          <TextBlock Text="{Binding Mount}" ToolTip="{Binding Mount}" FontWeight="SemiBold"/>
+        </DockPanel>
+        <Grid Height="5" Margin="0,8,0,7">
+          <ProgressBar Value="{Binding Percent, TargetNullValue=0}" Background="{DynamicResource Raised}"
+                       AutomationProperties.Name="{Binding Mount}">
+            <ProgressBar.Style>
+              <Style TargetType="ProgressBar">
+                <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding Full}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource Warn}"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </ProgressBar.Style>
+            <ProgressBar.Template>
+              <ControlTemplate TargetType="ProgressBar">
+                <Grid x:Name="PART_Track">
+                  <Border Background="{TemplateBinding Background}" CornerRadius="3"/>
+                  <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" HorizontalAlignment="Left" CornerRadius="3"/>
+                </Grid>
+              </ControlTemplate>
+            </ProgressBar.Template>
+          </ProgressBar>
+        </Grid>
+        <TextBlock Style="{StaticResource Meta}" Text="{Binding Capacity}"/>
+      </StackPanel>
+    </DataTemplate>
+  </Window.Resources>
+  <Grid x:Name="Shell" SizeChanged="WindowResized" Background="{DynamicResource Ground}">
+    <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="222"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="70"/><RowDefinition/></Grid.RowDefinitions>
+    <Image x:Name="Wallpaper" Grid.ColumnSpan="2" Grid.RowSpan="2" Stretch="UniformToFill" IsHitTestVisible="False" Opacity=".18" Visibility="Collapsed"/>
+    <Border Grid.RowSpan="2" BorderBrush="{DynamicResource Edge}" BorderThickness="0,0,1,0" Background="{DynamicResource Surface}">
+      <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="70"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <StackPanel Orientation="Horizontal" ClipToBounds="True" Margin="19,0,0,0">
+          <Path Style="{StaticResource LineIcon}" Width="27" Height="24" Stroke="{DynamicResource Accent}" Data="{StaticResource Mark}"/>
+          <TextBlock x:Name="Brand" Text="RDP·MONITOR" FontFamily="{StaticResource Digits}" FontSize="15" FontWeight="SemiBold" Margin="12,0,0,0"/>
+        </StackPanel>
+        <ScrollViewer x:Name="SideScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="9,0">
+          <StackPanel>
+            <RadioButton x:Name="NavOverview" Style="{StaticResource Nav}" ToolTip="Overview   Alt+1" Tag="{StaticResource Dashboard}" Content="Overview" Checked="Navigate"/>
+            <RadioButton x:Name="NavNetwork" Style="{StaticResource Nav}" ToolTip="Network &amp; bandwidth   Alt+4" Tag="{StaticResource Transfer}" Content="Bandwidth" Checked="Navigate"/>
+            <RadioButton x:Name="NavActivity" Style="{StaticResource Nav}" ToolTip="Activity   Alt+9" Tag="{StaticResource Pulse}" Content="Activity" Checked="Navigate"/>
+            <RadioButton x:Name="NavMore" Style="{StaticResource Nav}" ToolTip="Server tools   Ctrl+K" Tag="{StaticResource MoreIcon}" Content="Manage" Checked="Navigate"/>
+            <Border Style="{StaticResource RuleLine}" Margin="9,14"/>
+            <RadioButton x:Name="NavProtection" Style="{StaticResource Nav}" ToolTip="Protection   Alt+8" Tag="{StaticResource Shield}" Content="Protection" Checked="Navigate"/>
+            <RadioButton x:Name="NavSuite" Style="{StaticResource Nav}" ToolTip="Backups   Alt+5" Tag="{StaticResource Archive}" Content="Backups" Checked="Navigate"/>
+            <RadioButton x:Name="NavProcesses" Style="{StaticResource Nav}" ToolTip="Processes   Alt+2" Tag="{StaticResource ListIcon}" Content="Processes" Checked="Navigate"/>
+            <RadioButton x:Name="NavSessions" Style="{StaticResource Nav}" ToolTip="RDP &amp; users   Alt+3" Tag="{StaticResource People}" Content="RDP &amp; users" Checked="Navigate"/>
+            <RadioButton x:Name="NavFiles" Style="{StaticResource Nav}" ToolTip="Server files   Alt+0" Tag="{StaticResource FilesIcon}" Content="Server files" Checked="Navigate"/>
+          </StackPanel>
+        </ScrollViewer>
+        <StackPanel Grid.Row="2" Margin="9,0,9,13">
+          <Border Style="{StaticResource RuleLine}" Margin="9,12"/>
+            <RadioButton x:Name="NavServers" Style="{StaticResource Nav}" ToolTip="Server connections   Alt+6" Tag="{StaticResource Servers}" Content="Connect" Checked="Navigate"/>
+            <RadioButton x:Name="NavSettings" Style="{StaticResource Nav}" ToolTip="Desktop settings   Alt+7" Tag="{StaticResource Preferences}" Content="Desktop settings" Checked="Navigate"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+    <Border Grid.Column="1" BorderBrush="{DynamicResource Edge}" BorderThickness="0,0,0,0" Padding="24,0">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="ReturnLive" Visibility="Collapsed" Content="Leave demo" Click="BackToLocal" Margin="0,0,12,0"/>
+          <Button x:Name="PauseButton" ToolTip="Pause updates   Ctrl+P" Style="{StaticResource IconAction}" Click="PauseClicked">
+            <Path x:Name="PauseIcon" Style="{StaticResource LineIcon}" Width="14" Height="14" StrokeThickness="2.4" Data="{StaticResource Pause}"/>
+          </Button>
+          <Button x:Name="RefreshButton" ToolTip="Refresh now   F5" Style="{StaticResource IconAction}" Click="RefreshClicked">
+            <Path Style="{StaticResource LineIcon}" Width="15" Height="15" Data="{StaticResource Refresh}"/>
+          </Button>
+          <Button x:Name="OpenPanel" Visibility="Collapsed" Margin="12,0,0,0" Click="OpenPanelClicked">
+            <StackPanel Orientation="Horizontal"><TextBlock Text="WebConsole"/><Path Style="{StaticResource Inline}" Data="{StaticResource Open}"/></StackPanel>
+          </Button>
+          <Button x:Name="ThemeButton" Style="{StaticResource IconAction}" Click="ToggleTheme" ToolTip="Switch to light mode" Margin="6,0,0,0">
+            <Path x:Name="ThemeIcon" Style="{StaticResource LineIcon}" Data="{StaticResource Sun}"/>
+          </Button>
+          <Button x:Name="AccountButton" Style="{StaticResource IconAction}" Click="ShowAccount" ToolTip="Windows account and appearance" Margin="4,0,0,0">
+            <Path Style="{StaticResource LineIcon}" Data="{StaticResource Person}"/>
+          </Button>
+        </StackPanel>
+        <Button x:Name="BackButton" DockPanel.Dock="Left" ToolTip="Back   Alt+Left" Visibility="Collapsed" Style="{StaticResource IconAction}" Click="GoBack" Margin="-7,0,8,0">
+          <Path Data="{StaticResource BackArrow}" Style="{StaticResource LineIcon}"/>
+        </Button>
+        <Border x:Name="HostPill" HorizontalAlignment="Left" BorderThickness="1" CornerRadius="24" BorderBrush="{DynamicResource Outline}" Padding="4,0" Margin="0,0,10,0" Height="48" VerticalAlignment="Center">
+          <Button x:Name="HostButton" HorizontalAlignment="Left" Height="44" MaxWidth="360" Padding="10,0" Style="{StaticResource TextAction}"
+                  Foreground="{DynamicResource Ink}" ToolTip="Switch or add a server" AutomationProperties.Name="Switch server" Click="ShowServers">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Path Data="{StaticResource Servers}" Style="{StaticResource LineIcon}" Width="16" Height="16" Margin="0,0,10,0"/>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock x:Name="HostLabel" FontSize="13" FontWeight="SemiBold" Text="This PC"/>
+                <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                  <Ellipse x:Name="LiveDot" Width="6" Height="6" Fill="{DynamicResource Muted}" Margin="0,0,6,0"/>
+                  <TextBlock x:Name="StateLabel" Style="{StaticResource Meta}" Text="Starting"/>
+                  <TextBlock x:Name="ReadTime" Style="{StaticResource Meta}" Margin="8,0,0,0"/>
+                </StackPanel>
+              </StackPanel>
+              <Path Grid.Column="2" Data="{StaticResource Chevron}" Style="{StaticResource Inline}" Width="10" Height="7" Margin="20,0,2,0"/>
+            </Grid>
+          </Button>
+        </Border>
+      </DockPanel>
+    </Border>
+
+    <Grid x:Name="CanvasArea" Grid.Row="1" Grid.Column="1" Margin="28,20,28,24">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+      <DockPanel Margin="0,0,0,18">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="OperationButton" Margin="8,0,0,0" Visibility="Collapsed" Content="Operation" Click="ShowOperation"/>
+          <Button x:Name="Export" Margin="12,0,0,0" ToolTip="Save up to 30 minutes of readings as CSV" Click="ExportClicked">
+            <StackPanel Orientation="Horizontal"><Path Style="{StaticResource Inline}" Data="{StaticResource Save}" Margin="0,0,8,0"/><TextBlock Text="Export CSV"/></StackPanel>
+          </Button>
+          <Button x:Name="AddServer" Margin="10,0,0,0" Click="ShowServers">
+            <StackPanel Orientation="Horizontal"><Path Style="{StaticResource Inline}" Data="{StaticResource Add}" Margin="0,0,8,0"/><TextBlock Text="Add server"/></StackPanel>
+          </Button>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock x:Name="PageTitle" Text="Overview" FontWeight="SemiBold" FontSize="30"/>
+          <TextBlock x:Name="PageInfo" FontSize="13" Style="{StaticResource Subtle}" Margin="0,5,0,0"/>
+        </StackPanel>
+      </DockPanel>
+      <Border x:Name="Notice" Grid.Row="1" Visibility="Collapsed" Background="{DynamicResource Tray}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="8" Padding="14,8" Margin="0,0,0,16">
+        <DockPanel>
+          <Button x:Name="FixNotice" DockPanel.Dock="Right" Click="FixNoticeClicked" Style="{StaticResource TextAction}" Content="Retry"/>
+          <TextBlock x:Name="NoticeText" Foreground="{DynamicResource Warn}" TextWrapping="Wrap" Margin="0,0,10,0"/>
+        </DockPanel>
+      </Border>
+
+      <ScrollViewer Grid.Row="2" x:Name="Overview" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="0,0,3,4">
+          <Grid x:Name="HeroGrid" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Border x:Name="Pressure" Style="{StaticResource Panel}" Background="{DynamicResource Hero}" Padding="21,17" BorderBrush="{DynamicResource Outline}">
+              <StackPanel>
+                <TextBlock Text="MEMORY PRESSURE" Style="{StaticResource LiquidLabel}"/>
+                <StackPanel Orientation="Horizontal" Margin="0,6,0,13">
+                  <TextBlock x:Name="RamValue" FontSize="56" FontWeight="SemiBold"/>
+                  <TextBlock Text="%" Style="{StaticResource Subtle}" FontSize="27" VerticalAlignment="Bottom" Margin="2,0,0,7"/>
+                </StackPanel>
+                <Border Background="{DynamicResource Edge}" CornerRadius="3" Height="5">
+                  <Grid x:Name="RamTrack"><Border HorizontalAlignment="Left" x:Name="RamBar" CornerRadius="3" Background="{DynamicResource Accent}" Width="0"/></Grid>
+                </Border>
+                <TextBlock x:Name="Memory" Style="{StaticResource Meta}" Margin="0,13,0,0"/>
+              </StackPanel>
+            </Border>
+            <StackPanel x:Name="TileArea" Grid.Column="2">
+              <UniformGrid x:Name="Readings" Columns="4" Margin="-6,0,-6,12">
+              <Border Style="{StaticResource Tile}" Margin="6,0,6,0">
+                <StackPanel>
+                  <TextBlock Text="CPU" Style="{StaticResource LiquidLabel}"/>
+                  <TextBlock x:Name="CpuValue" Style="{StaticResource Value}" Margin="0,9,0,0"/>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource Tile}" Margin="6,0,6,0">
+                <StackPanel>
+                  <TextBlock Text="DOWN  ·  Mbps" Style="{StaticResource LiquidLabel}"/>
+                  <TextBlock x:Name="DownValue" Style="{StaticResource Value}" Margin="0,9,0,0"/>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource Tile}" Margin="6,0,6,0">
+                <StackPanel>
+                  <TextBlock Text="UP  ·  Mbps" Style="{StaticResource LiquidLabel}"/>
+                  <TextBlock x:Name="UpValue" Style="{StaticResource Value}" Margin="0,9,0,0"/>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource Tile}" Margin="6,0,6,0">
+                <StackPanel>
+                  <TextBlock Text="SESSIONS" Style="{StaticResource LiquidLabel}"/>
+                  <TextBlock x:Name="SessionCount" Style="{StaticResource Value}" Margin="0,9,0,0"/>
+                </StackPanel>
+              </Border>
+              </UniformGrid>
+              <Border Style="{StaticResource Tile}" Padding="17,15">
+                <UniformGrid Columns="3">
+                  <StackPanel>
+                    <TextBlock Text="PROCESSOR" Style="{StaticResource LiquidLabel}"/>
+                    <TextBlock x:Name="Cores" Margin="0,7,0,0"/>
+                    <TextBlock x:Name="ProcessCount" Style="{StaticResource Meta}" Margin="0,3,0,0"/>
+                  </StackPanel>
+                  <StackPanel>
+                    <TextBlock x:Name="DriveLabel" Style="{StaticResource LiquidLabel}"/>
+                    <TextBlock x:Name="DriveValue" Margin="0,7,0,0"/>
+                    <TextBlock x:Name="DriveFree" Style="{StaticResource Meta}" Margin="0,3,0,0"/>
+                  </StackPanel>
+                  <StackPanel>
+                    <TextBlock x:Name="UptimeLabel" Style="{StaticResource LiquidLabel}"/>
+                    <TextBlock x:Name="Uptime" Margin="0,7,0,0"/>
+                    <TextBlock x:Name="ServerNote" Style="{StaticResource Meta}" Margin="0,3,0,0"/>
+                  </StackPanel>
+                </UniformGrid>
+              </Border>
+            </StackPanel>
+          </Grid>
+          <Grid x:Name="OverviewLayout" VerticalAlignment="Top">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="1.85*"/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Border x:Name="Performance" Style="{StaticResource Panel}" MinHeight="300">
+              <Grid>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <DockPanel Margin="0,0,0,12">
+                  <Border DockPanel.Dock="Right" Style="{StaticResource Segments}">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton x:Name="CpuTab" Content="CPU" Style="{StaticResource Tab}" GroupName="Metric" Checked="MetricChanged" AutomationProperties.Name="CPU usage"/>
+                      <RadioButton x:Name="MemoryTab" Content="RAM" Style="{StaticResource Tab}" GroupName="Metric" Checked="MetricChanged" AutomationProperties.Name="Memory usage"/>
+                      <RadioButton x:Name="CompareTab" Content="Compare" Style="{StaticResource Tab}" GroupName="Metric" Checked="MetricChanged"/>
+                    </StackPanel>
+                  </Border>
+                  <Button HorizontalAlignment="Left" Style="{StaticResource TextAction}" Margin="-9,0,0,0" Click="HistoryClicked" Foreground="{DynamicResource Ink}">
+                    <StackPanel Orientation="Horizontal"><TextBlock Text="CPU &amp; memory" Style="{StaticResource Heading}"/><Path Style="{StaticResource Inline}" Data="{StaticResource Forward}"/></StackPanel>
+                  </Button>
+                </DockPanel>
+                <local:HistoryChart x:Name="Chart" Grid.Row="1" MinHeight="145"/>
+                <DockPanel Grid.Row="2" Margin="0,9,0,0">
+                  <Border DockPanel.Dock="Right" Style="{StaticResource Segments}">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton x:Name="Minute" Content="1 min" Style="{StaticResource Tab}" GroupName="Range" Checked="RangeChanged"/>
+                      <RadioButton x:Name="Five" Content="5 min" Style="{StaticResource Tab}" GroupName="Range" Checked="RangeChanged"/>
+                      <RadioButton x:Name="Thirty" Content="30 min" Style="{StaticResource Tab}" GroupName="Range" Checked="RangeChanged"/>
+                      <RadioButton x:Name="Day" Content="24 hours" Style="{StaticResource Tab}" GroupName="Range" Checked="RangeChanged"/>
+                    </StackPanel>
+                  </Border>
+                  <TextBlock x:Name="Summary" Style="{StaticResource Meta}" Margin="0,0,8,0"/>
+                </DockPanel>
+              </Grid>
+            </Border>
+            <Grid x:Name="Capacity" Grid.Column="2">
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+              <Border Style="{StaticResource Panel}" Padding="16,12" Margin="0,0,0,12">
+                <StackPanel>
+                  <Button Style="{StaticResource TextAction}" Foreground="{DynamicResource Ink}" Click="NetworkClicked" Margin="-9,0,-9,4" HorizontalContentAlignment="Stretch">
+                    <DockPanel><Path DockPanel.Dock="Right" Data="{StaticResource Forward}" Style="{StaticResource Inline}"/><TextBlock Text="Network &amp; bandwidth" Style="{StaticResource Heading}"/></DockPanel>
+                  </Button>
+                  <DockPanel Height="31"><TextBlock Text="Download" Style="{StaticResource Subtle}"/><TextBlock x:Name="DownRate" Style="{StaticResource Number}"/></DockPanel>
+                  <DockPanel Height="31"><TextBlock Text="Upload" Style="{StaticResource Subtle}"/><TextBlock x:Name="UpRate" Style="{StaticResource Number}"/></DockPanel>
+                </StackPanel>
+              </Border>
+              <Border Grid.Row="1" Style="{StaticResource Panel}" Padding="16,12">
+                <StackPanel>
+                  <Button Style="{StaticResource TextAction}" Foreground="{DynamicResource Ink}" Click="ProtectionPageClicked" Margin="-9,0,-9,0" HorizontalContentAlignment="Stretch">
+                    <DockPanel><Path DockPanel.Dock="Right" Data="{StaticResource Forward}" Style="{StaticResource Inline}"/><TextBlock Text="Protection" Style="{StaticResource Heading}"/></DockPanel>
+                  </Button>
+                  <TextBlock x:Name="SecurityOverview" Style="{StaticResource Meta}" TextWrapping="Wrap" Margin="0,4,0,2"/>
+                  <Border Style="{StaticResource RuleLine}" Margin="0,12,0,8"/>
+                  <Button Style="{StaticResource TextAction}" Foreground="{DynamicResource Ink}" Click="ShowSuite" Margin="-9,0,-9,3" HorizontalContentAlignment="Stretch">
+                    <DockPanel><Path DockPanel.Dock="Right" Data="{StaticResource Forward}" Style="{StaticResource Inline}"/><TextBlock Text="Backups" Style="{StaticResource Heading}"/></DockPanel>
+                  </Button>
+                  <DockPanel x:Name="BriefStats" Height="26">
+                    <TextBlock Text="Latest result" Style="{StaticResource Meta}"/>
+                    <TextBlock x:Name="BriefBackup" Style="{StaticResource Number}" Margin="8,0,0,0" FontSize="13"/>
+                  </DockPanel>
+                  <TextBlock x:Name="BriefNote" Style="{StaticResource Meta}" TextWrapping="Wrap" LineHeight="17"/>
+                </StackPanel>
+              </Border>
+            </Grid>
+          <Border x:Name="TopProcesses" Grid.Row="1" Margin="0,14,0,0" Style="{StaticResource Panel}">
+            <Grid>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+              <DockPanel Margin="0,-3,-9,4">
+                <Button DockPanel.Dock="Right" Style="{StaticResource TextAction}" Click="ShowProcesses">
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="View all"/><Path Data="{StaticResource Forward}" Style="{StaticResource Inline}"/></StackPanel>
+                </Button>
+                <TextBlock Text="Top processes" Style="{StaticResource Heading}"/>
+              </DockPanel>
+              <DataGrid Grid.Row="1" x:Name="TopRows" AutomationProperties.Name="Top processes" RowHeight="34" VerticalScrollBarVisibility="Disabled">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="Name" Width="*" Binding="{Binding Name}" ElementStyle="{StaticResource NameCell}"/>
+                  <DataGridTextColumn Header="PID" Width="74" Binding="{Binding Id}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                  <DataGridTextColumn Header="CPU" Width="90" Binding="{Binding CpuLabel}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                  <DataGridTextColumn Header="Memory" Width="108" Binding="{Binding RamLabel}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                </DataGrid.Columns>
+              </DataGrid>
+              <TextBlock Grid.Row="1" x:Name="NoTop" Style="{StaticResource Subtle}" HorizontalAlignment="Center" Text="No processes reported."/>
+            </Grid>
+          </Border>
+          <Border x:Name="Activity" Grid.Column="2" Grid.Row="1" Margin="0,14,0,0" Style="{StaticResource Panel}">
+            <StackPanel>
+              <DockPanel Margin="0,-3,-9,4">
+                <Button DockPanel.Dock="Right" Style="{StaticResource TextAction}" Click="ShowSessions">
+                  <StackPanel Orientation="Horizontal"><TextBlock Text="View all"/><Path Data="{StaticResource Forward}" Style="{StaticResource Inline}"/></StackPanel>
+                </Button>
+                <TextBlock Text="Windows sessions" Style="{StaticResource Heading}"/>
+              </DockPanel>
+              <ItemsControl x:Name="ActiveSessions">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <DockPanel Height="50">
+                      <Ellipse Style="{StaticResource SessionDot}"/>
+                      <TextBlock Text="{Binding State}" DockPanel.Dock="Right" Margin="8,0,0,0" Style="{StaticResource Subtle}"/>
+                      <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{Binding User}" FontWeight="SemiBold" ToolTip="{Binding User}"/>
+                        <TextBlock Text="{Binding Station}" Style="{StaticResource Meta}" Margin="0,3,0,0"/>
+                      </StackPanel>
+                    </DockPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <TextBlock x:Name="NoActive" Style="{StaticResource Copy}"/>
+              <Border Style="{StaticResource RuleLine}" Margin="0,13,0,10"/>
+              <TextBlock Text="Storage" Style="{StaticResource Heading}"/>
+              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="145">
+                <StackPanel>
+                  <ItemsControl x:Name="Disks" ItemTemplate="{StaticResource Drive}"/>
+                  <TextBlock x:Name="NoDisks" Style="{StaticResource Copy}" Text="Drive readings unavailable."/>
+                </StackPanel>
+              </ScrollViewer>
+            </StackPanel>
+          </Border>
+          </Grid>
+        </StackPanel>
+      </ScrollViewer>
+
+      <Border Grid.Row="2" x:Name="Processes" Style="{StaticResource Panel}" Visibility="Collapsed">
+        <Grid>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+          <DockPanel Margin="0,0,0,12">
+            <Button DockPanel.Dock="Right" Content="Apps &amp; history" Click="AppsClicked" Margin="8,0,0,0"/>
+            <Button DockPanel.Dock="Right" Style="{StaticResource TextAction}" Content="Clear" Click="ClearFilter"/>
+            <TextBox x:Name="Filter" DockPanel.Dock="Right" Width="165" MaxLength="120" TextChanged="FilterChanged" AutomationProperties.Name="Search name or PID"/>
+            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Subtle}" Text="Name or PID" Margin="8,0"/>
+            <TextBlock x:Name="Matches" Style="{StaticResource Heading}"/>
+          </DockPanel>
+          <DataGrid Grid.Row="1" x:Name="ProcessList" MouseDoubleClick="ProcessOpened" KeyDown="ProcessKey" AutomationProperties.Name="Running processes" CanUserSortColumns="True" Sorting="ProcessSorting"
+                    VirtualizingPanel.CacheLength="0" VirtualizingPanel.VirtualizationMode="Recycling">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="Name" Width="*" Binding="{Binding Name}" SortMemberPath="Name" ElementStyle="{StaticResource NameCell}"/>
+              <DataGridTextColumn Header="PID" Width="90" Binding="{Binding Id}" SortMemberPath="Id" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+              <DataGridTextColumn Header="CPU" Width="112" Binding="{Binding CpuLabel}" SortMemberPath="Cpu" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+              <DataGridTextColumn Header="Memory" Width="135" Binding="{Binding RamLabel}" SortMemberPath="Ram" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+            </DataGrid.Columns>
+          </DataGrid>
+          <TextBlock Grid.Row="1" x:Name="NoMatches" Text="No processes match this search." Style="{StaticResource Subtle}" HorizontalAlignment="Center"/>
+        </Grid>
+      </Border>
+
+      <ScrollViewer Grid.Row="2" x:Name="Sessions" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <Border Style="{StaticResource Panel}">
+            <StackPanel>
+              <TextBlock x:Name="SessionSummary" Style="{StaticResource Heading}" Margin="0,0,0,8"/>
+              <DataGrid x:Name="SessionList" AutomationProperties.Name="Windows sessions" MaxHeight="390">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="User" Width="*" Binding="{Binding User}" ElementStyle="{StaticResource NameCell}"/>
+                  <DataGridTextColumn Header="Session" Width="*" Binding="{Binding Station}" ElementStyle="{StaticResource NameCell}"/>
+                  <DataGridTextColumn Header="State" Width="122" Binding="{Binding State}" ElementStyle="{StaticResource NameCell}"/>
+                  <DataGridTextColumn Header="ID" Width="62" Binding="{Binding Id}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                </DataGrid.Columns>
+              </DataGrid>
+              <TextBlock x:Name="NoSessions" Style="{StaticResource Copy}"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
+            <StackPanel>
+              <TextBlock Style="{StaticResource Heading}" Text="RDP protection"/>
+              <TextBlock Style="{StaticResource Copy}" x:Name="ProtectionNote"/>
+              <Button Margin="0,16,0,0" HorizontalAlignment="Left" Click="AccessClicked" x:Name="ProtectionButton" Content="Open WebConsole"/>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer Grid.Row="2" x:Name="Network" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <Grid Margin="0,0,0,12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Panel}" Background="{DynamicResource Hero}">
+              <StackPanel>
+                <TextBlock x:Name="UsageLabel" Style="{StaticResource LiquidLabel}"/>
+                <TextBlock x:Name="Usage" FontSize="32" Margin="0,15,0,12"/>
+                <Border Background="{DynamicResource Edge}" CornerRadius="3" Height="5" x:Name="QuotaTrack" SizeChanged="QuotaResized">
+                  <Border x:Name="QuotaBar" Background="{DynamicResource Accent}" CornerRadius="3" HorizontalAlignment="Left"/>
+                </Border>
+                <TextBlock x:Name="Quota" Style="{StaticResource Copy}"/>
+                <TextBlock x:Name="Cycle" Style="{StaticResource Copy}"/>
+              </StackPanel>
+            </Border>
+            <Border Grid.Column="2" Style="{StaticResource Panel}">
+              <StackPanel>
+                <TextBlock Text="Daily transfer" Style="{StaticResource Heading}"/>
+                <TextBlock x:Name="ChartNote" Style="{StaticResource Copy}"/>
+                <UniformGrid x:Name="DailyBars" Rows="1" Height="94" Margin="0,8,0,8"/>
+                <DockPanel><TextBlock x:Name="FirstDay" Style="{StaticResource Meta}"/><TextBlock x:Name="LastDay" TextAlignment="Right" Style="{StaticResource Meta}"/></DockPanel>
+              </StackPanel>
+            </Border>
+          </Grid>
+          <Border Style="{StaticResource Panel}" Margin="0,0,0,12">
+            <StackPanel>
+              <DockPanel Margin="0,0,-9,4">
+                <Button DockPanel.Dock="Right" x:Name="ReloadTraffic" Click="ReloadTrafficClicked" Content="Refresh totals" Style="{StaticResource TextAction}"/>
+                <TextBlock Text="Daily ledger" Style="{StaticResource Heading}"/>
+              </DockPanel>
+              <TextBlock x:Name="TrafficNote" Style="{StaticResource Copy}" Margin="0,0,0,8"/>
+              <TextBlock x:Name="TrafficSummary" Style="{StaticResource Heading}" Margin="0,6,0,8"/>
+              <DataGrid x:Name="TrafficRows" AutomationProperties.Name="Daily bandwidth" MaxHeight="210">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="Server date" Width="*" Binding="{Binding Date}" ElementStyle="{StaticResource NameCell}"/>
+                  <DataGridTextColumn Header="Download" Width="122" Binding="{Binding Down}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                  <DataGridTextColumn Header="Upload" Width="122" Binding="{Binding Up}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                  <DataGridTextColumn Header="Total" Width="122" Binding="{Binding Total}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                </DataGrid.Columns>
+              </DataGrid>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Panel}">
+            <StackPanel>
+              <DockPanel>
+                <Border DockPanel.Dock="Right" Style="{StaticResource Segments}" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="NetworkMinute" Content="1 min" Style="{StaticResource Tab}" GroupName="NetworkRange" Checked="RangeChanged"/>
+                    <RadioButton x:Name="NetworkFive" Content="5 min" Style="{StaticResource Tab}" GroupName="NetworkRange" Checked="RangeChanged"/>
+                    <RadioButton x:Name="NetworkThirty" Content="30 min" Style="{StaticResource Tab}" GroupName="NetworkRange" Checked="RangeChanged"/>
+                  </StackPanel>
+                </Border>
+                <WrapPanel>
+                  <RadioButton x:Name="NetDownTab" Style="{StaticResource MetricTab}" GroupName="NetworkMetric" Checked="MetricChanged" AutomationProperties.Name="Network download">
+                    <StackPanel><TextBlock Text="Download"/><TextBlock x:Name="NetworkDown" Style="{StaticResource Value}"/></StackPanel>
+                  </RadioButton>
+                  <RadioButton x:Name="NetUpTab" Style="{StaticResource MetricTab}" GroupName="NetworkMetric" Checked="MetricChanged" Margin="12,0,0,0" AutomationProperties.Name="Network upload">
+                    <StackPanel><TextBlock Text="Upload"/><TextBlock x:Name="NetworkUp" Style="{StaticResource Value}"/></StackPanel>
+                  </RadioButton>
+                </WrapPanel>
+              </DockPanel>
+              <local:HistoryChart x:Name="NetworkChart" Height="165" Margin="0,12,0,0"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
+            <StackPanel>
+              <TextBlock Style="{StaticResource Heading}" Text="Network adapters"/>
+              <TextBlock Style="{StaticResource Copy}" Text="Cumulative interface counters. Traffic can pass through more than one adapter." Margin="0,5,0,9"/>
+              <DataGrid x:Name="Adapters" AutomationProperties.Name="Network adapters" MaxHeight="243">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Header="Adapter" Width="*" Binding="{Binding Name}" ElementStyle="{StaticResource NameCell}"/>
+                  <DataGridTextColumn Header="State" Width="112" Binding="{Binding State}" ElementStyle="{StaticResource NameCell}"/>
+                  <DataGridTextColumn Header="Received" Width="120" Binding="{Binding Download}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                  <DataGridTextColumn Header="Sent" Width="120" Binding="{Binding Upload}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                </DataGrid.Columns>
+              </DataGrid>
+              <TextBlock x:Name="NoAdapters" Text="Adapter counters unavailable." Style="{StaticResource Copy}"/>
+            </StackPanel>
+          </Border>
+          <WrapPanel Margin="0,12,0,0">
+            <Button Content="Server files" Click="FilesClicked"/>
+            <Button x:Name="Connections" Content="Network connections" Click="ConnectionsClicked" Margin="10,0,0,0"/>
+          </WrapPanel>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer Grid.Row="2" x:Name="Suite" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <Border Style="{StaticResource Panel}">
+            <StackPanel>
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Backup policy &amp; recovery" Click="BackupClicked" Margin="10,0,0,0"/>
+                <Button x:Name="SelectSuite" DockPanel.Dock="Right" Content="Choose folder" Click="ChooseSuiteFolder"/>
+                <TextBlock Style="{StaticResource Heading}" x:Name="SuiteTitle" Text="Local installation"/>
+              </DockPanel>
+              <TextBlock x:Name="SuitePath" Style="{StaticResource Copy}"/>
+              <TextBlock x:Name="SuiteInfo" Style="{StaticResource Copy}"/>
+              <Button x:Name="SuitePanel" Margin="0,14,0,0" Content="Open WebConsole" HorizontalAlignment="Left" Click="OpenPanelClicked"/>
+            </StackPanel>
+          </Border>
+          <StackPanel x:Name="LocalBackups">
+            <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
+              <StackPanel>
+                <TextBlock Text="Backup worker" Style="{StaticResource Heading}"/>
+                <TextBlock Style="{StaticResource Copy}" Text="The suite writes a status report when the worker changes state. The process may have stopped since then."/>
+                <Grid Margin="0,12,0,0">
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="32"/><RowDefinition Height="32"/><RowDefinition Height="32"/></Grid.RowDefinitions>
+                  <TextBlock Style="{StaticResource Subtle}" Text="Last reported state"/>
+                  <TextBlock x:Name="WorkerStatus" Grid.Column="1" TextAlignment="Right"/>
+                  <TextBlock Style="{StaticResource Subtle}" Grid.Row="1" Text="Reported at"/>
+                  <TextBlock x:Name="WorkerStamp" Grid.Row="1" Grid.Column="1" Style="{StaticResource Number}"/>
+                  <TextBlock Style="{StaticResource Subtle}" Grid.Row="2" Text="Last attempt"/>
+                  <TextBlock x:Name="LastAttempt" Grid.Row="2" Grid.Column="1" Style="{StaticResource Number}"/>
+                  <TextBlock Style="{StaticResource Subtle}" Grid.Row="3" Text="Last successful backup"/>
+                  <TextBlock x:Name="LastBackup" Grid.Row="3" Grid.Column="1" Style="{StaticResource Number}"/>
+                </Grid>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
+              <StackPanel>
+                <TextBlock Text="Local ZIP archives" Style="{StaticResource Heading}"/>
+                <TextBlock x:Name="ArchiveNote" Style="{StaticResource Copy}"/>
+                <DataGrid x:Name="Archives" AutomationProperties.Name="Local ZIP archives" Margin="0,8,0,0" MaxHeight="410">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="Archive" Width="*" Binding="{Binding Name}" ElementStyle="{StaticResource NameCell}"/>
+                    <DataGridTextColumn Header="Size" Width="110" Binding="{Binding Size}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                    <DataGridTextColumn Header="Modified" Width="162" Binding="{Binding Modified}" ElementStyle="{StaticResource NumCell}" HeaderStyle="{StaticResource NumHead}"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer Grid.Row="2" x:Name="ServerPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <Border Style="{StaticResource Panel}">
+            <StackPanel>
+              <DockPanel>
+                <Button x:Name="TryDemo" DockPanel.Dock="Right" Content="Explore demo" Click="StartDemo"/>
+                <Button x:Name="PasteInvite" DockPanel.Dock="Right" Margin="0,0,10,0" Content="Paste pairing link" Click="PasteInvitation"/>
+                <TextBlock Text="ACCESS REQUESTED" Style="{StaticResource LiquidLabel}"/>
+              </DockPanel>
+              <TextBlock Text="Connect Tailscale on both computers. Use the private HTTPS address from the server’s WebConsole." Style="{StaticResource Copy}"/>
+              <WrapPanel Margin="0,14,0,0">
+                <RadioButton x:Name="MonitorAccess" Style="{StaticResource Tab}" GroupName="Grant" Content="Monitoring only" IsChecked="True"/>
+                <RadioButton x:Name="AdminAccess" Style="{StaticResource Tab}" GroupName="Grant" Content="Administration"/>
+              </WrapPanel>
+              <TextBlock x:Name="ScopeHelp" Style="{StaticResource Copy}"/>
+              <TextBlock Text="Server name (optional)" Margin="0,18,0,8"/>
+              <TextBox x:Name="ServerName" MaxLength="64" AutomationProperties.Name="Server name"/>
+              <TextBlock x:Name="AddressLabel" Text="Server address" Margin="0,18,0,8"/>
+              <DockPanel>
+                <Button x:Name="PairButton" DockPanel.Dock="Right" Style="{StaticResource Primary}" Margin="12,0,0,0" Content="Get pairing code" Click="PairClicked"/>
+                <TextBox x:Name="Address" MaxLength="300" AutomationProperties.LabeledBy="{Binding ElementName=AddressLabel}" KeyDown="AddressKeyDown"/>
+              </DockPanel>
+              <TextBlock Style="{StaticResource Meta}" Text="Example  https://server.example.ts.net" Margin="0,7,0,0"/>
+              <WrapPanel x:Name="AddressTools" Margin="0,12,0,0">
+                <Button Content="Check connection" Click="CheckConnection" Margin="0,0,8,0"/>
+                <Button Content="Save address" Click="SaveAddress" Margin="0,0,14,0"/>
+                <CheckBox x:Name="CustomAddress" Content="Custom HTTPS host or port" VerticalAlignment="Center"
+                          Foreground="{DynamicResource Ink}" ToolTip="Use only a private hostname you control with a trusted certificate."/>
+              </WrapPanel>
+              <StackPanel x:Name="Approval" Visibility="Collapsed">
+                <Border Style="{StaticResource RuleLine}"/>
+                <TextBlock x:Name="GrantHeading" Text="Approve monitoring access" Style="{StaticResource Heading}"/>
+                <TextBlock x:Name="GrantHelp" Text="Open Pair Phone in the WebConsole, sign in with the owner’s passkey, and enter this code. Only approve the request if you started it here." Style="{StaticResource Copy}"/>
+                <DockPanel Margin="0,14,0,0">
+                  <Button DockPanel.Dock="Right" Content="Open approval page" Click="OpenApproval"/>
+                  <TextBlock x:Name="PairCode" FontFamily="{StaticResource Digits}" FontSize="26"/>
+                  <TextBlock x:Name="Countdown" Margin="22,0,12,0" Style="{StaticResource Subtle}"/>
+                </DockPanel>
+              </StackPanel>
+              <DockPanel x:Name="ReturnCode" Visibility="Collapsed" Margin="0,12,0,0">
+                <Button DockPanel.Dock="Right" Content="Finish sign-in" Margin="10,0,0,0" Click="FinishApproval"/>
+                <PasswordBox x:Name="ApprovalLink" MaxLength="240" AutomationProperties.Name="One-time return link" VerticalContentAlignment="Center" Padding="8,0" Background="{DynamicResource Ground}" Foreground="{DynamicResource Ink}"/>
+              </DockPanel>
+              <TextBlock x:Name="PairNotice" Margin="0,12,0,0" Visibility="Collapsed" Foreground="{DynamicResource Warn}" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
+            <StackPanel>
+              <TextBlock Text="Saved servers" Style="{StaticResource Heading}"/>
+              <DockPanel Height="68">
+                <Button x:Name="UseLocal" DockPanel.Dock="Right" Content="Monitor this PC" Click="UseLocalClicked"/>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock x:Name="LocalTitle" FontWeight="SemiBold"/>
+                  <TextBlock Style="{StaticResource Meta}" Text="This PC · Windows counters" Margin="0,4,0,0"/>
+                </StackPanel>
+              </DockPanel>
+              <ItemsControl x:Name="SavedServers">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Edge}">
+                      <DockPanel MinHeight="68">
+                        <Button Content="Remove" DockPanel.Dock="Right" Click="RemoveServer" Style="{StaticResource TextAction}" Margin="8,0,-8,0"/>
+                        <Button Content="Edit" DockPanel.Dock="Right" Click="EditServer" Style="{StaticResource TextAction}" Margin="6,0,0,0"/>
+                        <Button Content="Sign out" DockPanel.Dock="Right" Click="SignOutClicked" Style="{StaticResource TextAction}"
+                                Visibility="{Binding SignedIn, Converter={StaticResource VisibleIf}}" Margin="8,0,0,0"/>
+                        <Button Content="{Binding Action}" DockPanel.Dock="Right" Click="UseServer"/>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                          <TextBlock Text="{Binding Origin}" ToolTip="{Binding Origin}" FontWeight="SemiBold"/>
+                          <TextBlock Text="{Binding Detail}" Style="{StaticResource Meta}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                      </DockPanel>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <TextBlock Style="{StaticResource Copy}" Text="Saved sessions are protected by Windows for this account. A paused or inactive server may need a new code after 30 minutes."/>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <ScrollViewer Grid.Row="2" x:Name="Workspace" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="WorkspaceBody" Margin="0,0,3,6"/>
+      </ScrollViewer>
+      <ScrollViewer Grid.Row="2" x:Name="Preferences" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <Border Style="{StaticResource Panel}" Margin="0,0,0,14">
+            <StackPanel>
+              <DockPanel>
+                <Border Style="{StaticResource Segments}" DockPanel.Dock="Right">
+                  <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="DarkOption" Content="Dark" Style="{StaticResource Tab}" GroupName="ColorMode" Checked="ThemeChanged"/>
+                    <RadioButton x:Name="LightOption" Content="Light" Style="{StaticResource Tab}" GroupName="ColorMode" Checked="ThemeChanged"/>
+                  </StackPanel>
+                </Border>
+                <StackPanel>
+                  <TextBlock Text="Appearance" Style="{StaticResource Heading}"/>
+                  <TextBlock Style="{StaticResource Copy}" Text="Light or dark, saved for this Windows account."/>
+                </StackPanel>
+              </DockPanel>
+              <Border Style="{StaticResource RuleLine}"/>
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="15,0,0,0">
+                  <Button x:Name="ClearWallpaper" Content="Remove" Click="RemoveWallpaper" Visibility="Collapsed" Margin="0,0,8,0"/>
+                  <Button Content="Choose picture" Click="SelectWallpaper"/>
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="Background" Style="{StaticResource Heading}"/>
+                  <TextBlock Style="{StaticResource Copy}" Text="Use a local picture for this session. It stays on this PC."/>
+                </StackPanel>
+              </DockPanel>
+              <UniformGrid x:Name="ImageSettings" Columns="2" Margin="0,15,0,0" Visibility="Collapsed">
+                <DockPanel Margin="0,0,20,0">
+                  <TextBlock Text="Blur" Style="{StaticResource Subtle}" Margin="0,0,10,0"/>
+                  <Slider x:Name="Blur" Minimum="0" Maximum="40" Value="12" ValueChanged="WallpaperChanged" AutomationProperties.Name="Blur"/>
+                </DockPanel>
+                <DockPanel>
+                  <TextBlock Text="Overlay" Style="{StaticResource Subtle}" Margin="0,0,10,0"/>
+                  <Slider x:Name="Overlay" Minimum="70" Maximum="95" Value="82" ValueChanged="WallpaperChanged" AutomationProperties.Name="Overlay opacity"/>
+                </DockPanel>
+              </UniformGrid>
+              <Border Style="{StaticResource RuleLine}"/>
+              <DockPanel>
+                <Button x:Name="MotionSetting" DockPanel.Dock="Right" MinWidth="76" Click="ToggleMotion" AutomationProperties.Name="Reduce motion"/>
+                <TextBlock Text="Reduce motion" Style="{StaticResource Heading}"/>
+              </DockPanel>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Panel}">
+            <StackPanel>
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,-8,0" VerticalAlignment="Center">
+                  <RadioButton x:Name="Fast" Content="2 sec" GroupName="Interval" Style="{StaticResource Tab}" Checked="IntervalChanged"/>
+                  <RadioButton x:Name="Medium" Content="5 sec" GroupName="Interval" Style="{StaticResource Tab}" Checked="IntervalChanged"/>
+                  <RadioButton x:Name="Slow" Content="10 sec" GroupName="Interval" Style="{StaticResource Tab}" Checked="IntervalChanged"/>
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="Refresh interval" Style="{StaticResource Heading}"/>
+                  <TextBlock Text="Only the selected computer is sampled." Style="{StaticResource Copy}"/>
+                </StackPanel>
+              </DockPanel>
+              <Border Style="{StaticResource RuleLine}"/>
+              <DockPanel>
+                <Button x:Name="OfflineSetting" DockPanel.Dock="Right" Click="ToggleOffline" Margin="12,0,0,0" AutomationProperties.Name="Save offline readings"/>
+                <StackPanel>
+                  <TextBlock Text="Offline readings" Style="{StaticResource Heading}"/>
+                  <TextBlock Text="Save recent server readings, disks and up to 40 process names with your encrypted settings. Turn off to clear them." Style="{StaticResource Copy}"/>
+                </StackPanel>
+              </DockPanel>
+              <Border Style="{StaticResource RuleLine}"/>
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,-8,0" VerticalAlignment="Center">
+                  <RadioButton x:Name="NoAlerts" Content="Off" GroupName="Alerts" Style="{StaticResource Tab}" Checked="AlertChanged"/>
+                  <RadioButton x:Name="Alert80" Content="80%" GroupName="Alerts" Style="{StaticResource Tab}" Checked="AlertChanged"/>
+                  <RadioButton x:Name="Alert90" Content="90%" GroupName="Alerts" Style="{StaticResource Tab}" Checked="AlertChanged"/>
+                  <RadioButton x:Name="Alert95" Content="95%" GroupName="Alerts" Style="{StaticResource Tab}" Checked="AlertChanged"/>
+                  <RadioButton x:Name="ServerPolicy" Content="Server" GroupName="Alerts" Style="{StaticResource Tab}" Checked="AlertChanged"/>
+                </StackPanel>
+                <StackPanel>
+                  <TextBlock Text="Desktop alerts" Style="{StaticResource Heading}"/>
+                  <TextBlock Text="Choose a fixed 30-second limit or follow the paired server’s thresholds and mute schedule." Style="{StaticResource Copy}"/>
+                </StackPanel>
+              </DockPanel>
+              <TextBlock x:Name="AlertState" Style="{StaticResource Copy}" Margin="0,10,0,0"/>
+              <TextBlock x:Name="LastAlert" Style="{StaticResource Copy}"/>
+              <WrapPanel Margin="0,5,0,0">
+                <Button x:Name="MuteHour" Content="Mute 1 hour" Tag="1" Click="MuteDesktop" Margin="0,6,8,0"/>
+                <Button x:Name="MuteEight" Content="Mute 8 hours" Tag="8" Click="MuteDesktop" Margin="0,6,8,0"/>
+                <Button x:Name="MuteDay" Content="Mute 24 hours" Tag="24" Click="MuteDesktop" Margin="0,6,8,0"/>
+                <Button x:Name="Unmute" Content="Unmute" Tag="0" Click="MuteDesktop" Margin="0,6,8,0"/>
+                <Button x:Name="TestDesktop" Content="Test notification" Click="TestNotification" Margin="0,6,8,0"/>
+              </WrapPanel>
+              <TextBlock x:Name="AlertFeedback" Style="{StaticResource Copy}" Visibility="Collapsed"/>
+              <Border Style="{StaticResource RuleLine}"/>
+              <DockPanel>
+                <Button x:Name="TraySetting" MinWidth="76" DockPanel.Dock="Right" Margin="16,0,0,0" Click="ToggleTray" AutomationProperties.Name="Minimize to notification area"/>
+                <StackPanel>
+                  <TextBlock Text="Minimize to notification area" Style="{StaticResource Heading}"/>
+                  <TextBlock Text="Keep collecting readings when minimized. Double-click the tray icon to restore the window. Closing the window exits." Style="{StaticResource Copy}"/>
+                </StackPanel>
+              </DockPanel>
+              <Border Style="{StaticResource RuleLine}"/>
+              <DockPanel>
+                <Button x:Name="TopSetting" MinWidth="76" DockPanel.Dock="Right" Margin="16,0,0,0" Click="ToggleTop" AutomationProperties.Name="Always on top"/>
+                <StackPanel>
+                  <TextBlock Text="Always on top" Style="{StaticResource Heading}"/>
+                  <TextBlock Text="Keep RDP Monitor visible above other windows." Style="{StaticResource Copy}"/>
+                </StackPanel>
+              </DockPanel>
+              <TextBlock x:Name="SavedLabel" Style="{StaticResource Meta}" Margin="0,18,0,0"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
+            <StackPanel>
+              <TextBlock Text="Keyboard shortcuts" Style="{StaticResource Heading}"/>
+              <TextBlock Style="{StaticResource Copy}" Text="Alt+1  Overview     Alt+2  Processes     Alt+3  RDP users     Alt+4  Network     Alt+5  Backups"/>
+              <TextBlock Style="{StaticResource Copy}" Text="Alt+6  Servers     Alt+7  Desktop settings     Alt+8  Protection     Alt+9  Activity     Alt+0  Files"/>
+              <TextBlock Style="{StaticResource Copy}" Text="Ctrl+K  Search tools     Alt+Left  Back     F5  Refresh     Ctrl+P  Pause     Ctrl+F  Find a process"/>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Panel}" Margin="0,14,0,0">
+            <StackPanel>
+              <TextBlock Text="RDPMonitor for Windows · 2.1.0" Style="{StaticResource Heading}"/>
+              <TextBlock Style="{StaticResource Copy}" Text="Live history clears when you switch computers. CSV exports include times and measured values only. Private administration requires a separate owner approval."/>
+              <Border Style="{StaticResource RuleLine}"/>
+              <DockPanel>
+                <Button x:Name="InstallButton" Content="Install for me" DockPanel.Dock="Right" Margin="14,0,0,0" Click="InstallDesktop"/>
+                <StackPanel>
+                  <TextBlock Text="Windows installation" Style="{StaticResource Heading}"/>
+                  <TextBlock x:Name="InstallStatus" Style="{StaticResource Copy}" Text="Copy this version to your Windows account and add a Start menu shortcut. The portable copy will keep working."/>
+                </StackPanel>
+              </DockPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+  </Grid>
+</Window>

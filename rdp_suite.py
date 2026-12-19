@@ -397,6 +397,34 @@ def prepare_service():
     return 0
 
 
+def open_desktop():
+    """Open the optional desktop companion without starting the suite runtime."""
+    if os.name != "nt":
+        print("RDP Monitor Desktop requires Windows.")
+        return 1
+    for relative in (("windows", "bin", "Release", "2.1.0", "RDPMonitor.exe"),
+                     ("RDPMonitor.exe",), ("windows", "bin", "Release", "RDPMonitor.exe")):
+        exe = os.path.join(ROOT, *relative)
+        if os.path.isfile(exe):
+            try:
+                subprocess.Popen([exe, "--suite", ROOT], cwd=ROOT)
+            except OSError as error:
+                code = getattr(error, "winerror", None)
+                if code in (193, 216):
+                    print("Windows cannot run this executable. Extract the x64 desktop ZIP "
+                          "again on 64-bit Windows with .NET Framework 4.8 or later.")
+                elif isinstance(error, PermissionError):
+                    print("Windows denied permission to run RDPMonitor.exe. Check the file "
+                          "permissions and your organization's application policy.")
+                else:
+                    print("Could not launch RDP Monitor Desktop. Check the executable "
+                          "and Windows permissions.", error)
+                return 1
+            return 0
+    print("Run RDP Monitor.cmd in a source checkout, or put the portable RDPMonitor.exe beside rdp_suite.py.")
+    return 1
+
+
 def main():
     command = sys.argv[1].lower() if len(sys.argv) > 1 else "status"
     if command == "--user-runtime":
@@ -413,6 +441,8 @@ def main():
         return prepare_service()
     if command == "status":
         print_status(); return 0
+    if command == "desktop":
+        return open_desktop()
     if command == "backup-now":
         print("Backup request queued: " + request_backup()); return 0
     if command in {"bridge-check", "pair-phone"}:
@@ -477,7 +507,7 @@ def main():
         cleanup_ok = _run_monitor_cleanup()
         webconsole_ok = _run_webconsole_uninstall()
         return 0 if cleanup_ok and webconsole_ok else 1
-    print("Usage: rdp_suite.py status|open|bridge-check|pair-phone|backup-now|backup-status|backup-gui|"
+    print("Usage: rdp_suite.py status|desktop|open|bridge-check|pair-phone|backup-now|backup-status|backup-gui|"
           "restore-list|restore|drill|install|uninstall")
     return 2
 

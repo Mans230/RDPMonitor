@@ -1,0 +1,1677 @@
+{
+  "features": [
+    {
+      "id": "Protection",
+      "title": "Protection",
+      "description": "RDP policy, firewall and account safety",
+      "documents": [
+        {
+          "label": "Protection",
+          "path": "/api/security",
+          "section": "Addresses"
+        },
+        {
+          "label": "RDP policy",
+          "path": "/api/rdp",
+          "section": "Access policy"
+        },
+        {
+          "label": "Account traps",
+          "path": "/api/traps",
+          "section": "Account traps"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Addresses",
+          "title": "Block address",
+          "effect": "Block this address in Windows Firewall.",
+          "action": "block_ip",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "ip",
+              "label": "IP address"
+            }
+          ]
+        },
+        {
+          "section": "Addresses",
+          "title": "Unblock address",
+          "effect": "Remove the managed block for this address.",
+          "action": "unblock_ip",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "ip",
+              "label": "IP address"
+            }
+          ]
+        },
+        {
+          "section": "Addresses",
+          "title": "Block subnet",
+          "effect": "Block this subnet. It may affect other users.",
+          "action": "block_subnet",
+          "dangerous": true,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "ip",
+              "label": "Subnet"
+            }
+          ]
+        },
+        {
+          "section": "Access policy",
+          "title": "Lockdown",
+          "effect": "Change the RDP lockdown state. This can interrupt access.",
+          "action": "rdp",
+          "dangerous": true,
+          "fixed": {
+            "op": "lockdown"
+          },
+          "fields": [
+            {
+              "key": "mode",
+              "label": "State",
+              "options": [
+                "on",
+                "off"
+              ]
+            }
+          ]
+        },
+        {
+          "section": "Access policy",
+          "title": "Panic protection",
+          "effect": "Panic ON closes RDP access until released.",
+          "action": "rdp",
+          "dangerous": true,
+          "fixed": {
+            "op": "panic"
+          },
+          "fields": [
+            {
+              "key": "mode",
+              "label": "State",
+              "options": [
+                "on",
+                "off"
+              ]
+            }
+          ]
+        },
+        {
+          "section": "Account traps",
+          "title": "Account trap",
+          "effect": "Add or remove a monitored trap account.",
+          "action": "trap",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "op",
+              "label": "Operation",
+              "options": [
+                "add",
+                "del"
+              ]
+            },
+            {
+              "key": "name",
+              "label": "Account name"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Backups",
+      "title": "Backups",
+      "description": "Archives, restore checks and schedules",
+      "documents": [
+        {
+          "label": "Backup status",
+          "path": "/api/backup",
+          "section": "Report details"
+        },
+        {
+          "label": "Sources and schedule",
+          "path": "/api/setup",
+          "section": "Cloud storage"
+        },
+        {
+          "label": "Operations",
+          "path": "/api/setup/jobs",
+          "section": "Cloud storage"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Source folders",
+          "title": "Back up now",
+          "effect": "Start a backup job using the configured sources and destinations.",
+          "action": "backup_now",
+          "dangerous": false,
+          "fixed": {},
+          "fields": []
+        },
+        {
+          "section": "Recovery checks",
+          "title": "Restore verification drill",
+          "effect": "Run the configured restore verification drill.",
+          "action": "drill",
+          "dangerous": false,
+          "fixed": {},
+          "fields": []
+        },
+        {
+          "section": "Local archives",
+          "title": "Restore archive",
+          "effect": "Restore the selected archive on the server. Review the archive name carefully.",
+          "action": "restore",
+          "dangerous": true,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "name",
+              "label": "Archive name"
+            }
+          ]
+        },
+        {
+          "section": "Source folders",
+          "title": "Save backup sources",
+          "effect": "Change server setup: Save backup sources. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "sources"
+          },
+          "fields": [
+            {
+              "key": "paths",
+              "label": "Server folders · one per line",
+              "kind": "paths"
+            }
+          ]
+        },
+        {
+          "section": "Backup policy",
+          "title": "Save backup policy",
+          "effect": "Save the schedule and local retention policy. A lower retention maximum can remove older local archives during future backups.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "schedule"
+          },
+          "fields": [
+            {
+              "key": "mode",
+              "label": "Mode",
+              "options": [
+                "daily",
+                "interval",
+                "times"
+              ]
+            },
+            {
+              "key": "value",
+              "label": "HH:MM, hours, or comma-separated times"
+            },
+            {
+              "key": "enabled",
+              "label": "Enabled",
+              "kind": "bool",
+              "options": [
+                "true",
+                "false"
+              ]
+            },
+            {
+              "key": "keep_local_copies",
+              "label": "Local copies maximum",
+              "kind": "int",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "section": "Cloud destinations",
+          "title": "Save cloud destinations",
+          "effect": "Change server setup: Save cloud destinations. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "targets"
+          },
+          "fields": [
+            {
+              "key": "image",
+              "label": "Image destination · remote:folder",
+              "optional": true
+            },
+            {
+              "key": "backups",
+              "label": "Backup remotes · one remote: per line",
+              "kind": "lines"
+            },
+            {
+              "key": "folder",
+              "label": "Backup cloud folder"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "RdpAccess",
+      "title": "RDP & users",
+      "description": "Sessions, access and local accounts",
+      "documents": [
+        {
+          "label": "RDP policy",
+          "path": "/api/rdp",
+          "section": "Connection policy"
+        },
+        {
+          "label": "Local users",
+          "path": "/api/users",
+          "section": "Windows accounts"
+        },
+        {
+          "label": "Active sessions",
+          "path": "/api/stats",
+          "section": "Remote sessions"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Windows accounts",
+          "title": "Manage local user",
+          "effect": "Change a Windows account. Passwords are not shown in the review.",
+          "action": "user",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "op",
+              "label": "Operation",
+              "options": [
+                "add",
+                "enable",
+                "disable",
+                "delete",
+                "password",
+                "rename"
+              ]
+            },
+            {
+              "key": "name",
+              "label": "User name"
+            },
+            {
+              "key": "value",
+              "label": "Password or new name when required",
+              "kind": "secret",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "section": "Connection policy",
+          "title": "Add trusted address",
+          "effect": "Add an address to the RDP allow-list.",
+          "action": "rdp",
+          "dangerous": false,
+          "fixed": {
+            "op": "rdp_allow_add"
+          },
+          "fields": [
+            {
+              "key": "ip",
+              "label": "Address or CIDR"
+            }
+          ]
+        },
+        {
+          "section": "Connection policy",
+          "title": "Remove trusted address",
+          "effect": "Remove an address from the RDP allow-list.",
+          "action": "rdp",
+          "dangerous": false,
+          "fixed": {
+            "op": "rdp_allow_remove"
+          },
+          "fields": [
+            {
+              "key": "ip",
+              "label": "Address or CIDR"
+            }
+          ]
+        },
+        {
+          "section": "Connection policy",
+          "title": "Apply RDP allow-list",
+          "effect": "Restrict RDP to the configured allow-list. This may disconnect clients.",
+          "action": "rdp",
+          "dangerous": true,
+          "fixed": {
+            "op": "rdp_allow_apply"
+          },
+          "fields": []
+        },
+        {
+          "section": "Connection policy",
+          "title": "Clear RDP allow-list",
+          "effect": "Remove allow-list restrictions. RDP may become accessible more broadly.",
+          "action": "rdp",
+          "dangerous": true,
+          "fixed": {
+            "op": "rdp_allow_clear"
+          },
+          "fields": []
+        },
+        {
+          "section": "Connection policy",
+          "title": "Change RDP port",
+          "effect": "Change the server's RDP port; clients must reconnect on the new port.",
+          "action": "set_rdp_port",
+          "dangerous": true,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "port",
+              "label": "Port",
+              "kind": "int"
+            }
+          ]
+        },
+        {
+          "section": "Remote sessions",
+          "title": "Log off session",
+          "effect": "End this Windows session. Unsaved work may be lost.",
+          "action": "logoff",
+          "dangerous": true,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "sid",
+              "label": "Session ID"
+            }
+          ]
+        },
+        {
+          "section": "Remote sessions",
+          "title": "Message sessions",
+          "effect": "Display a message to logged-in Windows users.",
+          "action": "msg",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "text",
+              "label": "Message"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Cloud",
+      "title": "Cloud & images",
+      "description": "Guided cloud setup and system images",
+      "documents": [
+        {
+          "label": "Cloud and images",
+          "path": "/api/setup",
+          "section": "Cloud storage"
+        },
+        {
+          "label": "Operations",
+          "path": "/api/setup/jobs",
+          "section": "Cloud storage"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Cloud storage",
+          "title": "Install verified rclone",
+          "effect": "Change server setup: Install verified rclone. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "install"
+          },
+          "fields": []
+        },
+        {
+          "section": "Cloud storage",
+          "title": "Connect cloud account",
+          "effect": "Change server setup: Connect cloud account. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "authorize"
+          },
+          "fields": [
+            {
+              "key": "name",
+              "label": "New remote name"
+            },
+            {
+              "key": "provider",
+              "label": "Provider",
+              "options": [
+                "drive",
+                "onedrive",
+                "dropbox"
+              ]
+            }
+          ]
+        },
+        {
+          "section": "Cloud storage",
+          "title": "Create storage remote",
+          "effect": "Change server setup: Create storage remote. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "create"
+          },
+          "fields": [
+            {
+              "key": "name",
+              "label": "New remote name"
+            },
+            {
+              "key": "provider",
+              "label": "Provider",
+              "options": [
+                "s3",
+                "b2",
+                "sftp",
+                "ftp",
+                "webdav"
+              ]
+            },
+            {
+              "key": "options.provider",
+              "label": "S3 provider",
+              "optional": true,
+              "options": [
+                "AWS",
+                "Cloudflare",
+                "Minio",
+                "Other"
+              ]
+            },
+            {
+              "key": "options.access_key_id",
+              "label": "Access key ID",
+              "optional": true
+            },
+            {
+              "key": "options.secret_access_key",
+              "label": "Secret access key",
+              "kind": "secret",
+              "optional": true
+            },
+            {
+              "key": "options.endpoint",
+              "label": "Endpoint",
+              "optional": true
+            },
+            {
+              "key": "options.region",
+              "label": "Region",
+              "optional": true
+            },
+            {
+              "key": "options.account",
+              "label": "Account ID",
+              "optional": true
+            },
+            {
+              "key": "options.key",
+              "label": "Application key",
+              "kind": "secret",
+              "optional": true
+            },
+            {
+              "key": "options.host",
+              "label": "Host",
+              "optional": true
+            },
+            {
+              "key": "options.user",
+              "label": "User",
+              "optional": true
+            },
+            {
+              "key": "options.pass",
+              "label": "Password",
+              "kind": "secret",
+              "optional": true
+            },
+            {
+              "key": "options.port",
+              "label": "Port",
+              "optional": true
+            },
+            {
+              "key": "options.key_file",
+              "label": "Server SSH key file",
+              "kind": "path",
+              "optional": true
+            },
+            {
+              "key": "options.url",
+              "label": "WebDAV URL",
+              "optional": true
+            },
+            {
+              "key": "options.vendor",
+              "label": "WebDAV vendor",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "section": "Cloud storage",
+          "title": "Import OAuth token",
+          "effect": "Change server setup: Import OAuth token. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "create"
+          },
+          "fields": [
+            {
+              "key": "name",
+              "label": "New remote name"
+            },
+            {
+              "key": "provider",
+              "label": "Provider",
+              "options": [
+                "drive",
+                "onedrive",
+                "dropbox"
+              ]
+            },
+            {
+              "key": "token",
+              "label": "OAuth JSON",
+              "kind": "secret"
+            }
+          ]
+        },
+        {
+          "section": "Cloud storage",
+          "title": "Set OAuth client",
+          "effect": "Change server setup: Set OAuth client. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "client"
+          },
+          "fields": [
+            {
+              "key": "name",
+              "label": "Existing remote"
+            },
+            {
+              "key": "client_id",
+              "label": "Client ID"
+            },
+            {
+              "key": "client_secret",
+              "label": "Client secret",
+              "kind": "secret"
+            }
+          ]
+        },
+        {
+          "section": "Cloud destinations",
+          "title": "Test cloud destination",
+          "effect": "Change server setup: Test cloud destination. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "test"
+          },
+          "fields": [
+            {
+              "key": "target",
+              "label": "Remote destination"
+            }
+          ]
+        },
+        {
+          "section": "Cloud storage",
+          "title": "Remove cloud remote",
+          "effect": "Change server setup: Remove cloud remote. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "delete"
+          },
+          "fields": [
+            {
+              "key": "name",
+              "label": "Remote name"
+            }
+          ]
+        },
+        {
+          "section": "Cloud destinations",
+          "title": "Save cloud destinations",
+          "effect": "Change server setup: Save cloud destinations. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "targets"
+          },
+          "fields": [
+            {
+              "key": "image",
+              "label": "Image destination · remote:folder",
+              "optional": true
+            },
+            {
+              "key": "backups",
+              "label": "Backup remotes · one remote: per line",
+              "kind": "lines"
+            },
+            {
+              "key": "folder",
+              "label": "Backup cloud folder"
+            }
+          ]
+        },
+        {
+          "section": "System image",
+          "title": "Create system image",
+          "effect": "Change server setup: Create system image. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "image_start"
+          },
+          "fields": []
+        },
+        {
+          "section": "System image",
+          "title": "Upload system image",
+          "effect": "Change server setup: Upload system image. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "image_upload"
+          },
+          "fields": [
+            {
+              "key": "path",
+              "label": "Existing image path",
+              "kind": "file"
+            }
+          ]
+        },
+        {
+          "section": "System image",
+          "title": "Stop image operation",
+          "effect": "Change server setup: Stop image operation. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "image_stop"
+          },
+          "fields": []
+        },
+        {
+          "section": "System image",
+          "title": "Send image link to Telegram",
+          "effect": "Change server setup: Send image link to Telegram. Existing server checks and job status apply.",
+          "action": "setup",
+          "dangerous": false,
+          "fixed": {
+            "op": "image_link"
+          },
+          "fields": [
+            {
+              "key": "path",
+              "label": "Existing image path",
+              "kind": "file"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Commands",
+      "title": "Command center",
+      "description": "Commands grouped by their purpose",
+      "documents": [
+        {
+          "label": "Services",
+          "path": "/api/services",
+          "section": "Services"
+        },
+        {
+          "label": "Automation",
+          "path": "/api/automation?list=watch",
+          "section": "Recovery rules"
+        },
+        {
+          "label": "Keep alive",
+          "path": "/api/automation?list=keepalive",
+          "section": "Recovery rules"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Command input",
+          "title": "Run command",
+          "effect": "Execute a command on the server if both execution permissions are enabled.",
+          "action": "run_command",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "cmd",
+              "label": "Command"
+            }
+          ]
+        },
+        {
+          "section": "Services",
+          "title": "Manage service",
+          "effect": "Start, stop or restart a Windows service.",
+          "action": "service",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "name",
+              "label": "Service name"
+            },
+            {
+              "key": "mode",
+              "label": "Operation",
+              "options": [
+                "start",
+                "stop",
+                "restart"
+              ]
+            }
+          ]
+        },
+        {
+          "section": "Programs",
+          "title": "Start program",
+          "effect": "Start this program on the server.",
+          "action": "start_program",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "path",
+              "label": "Program path",
+              "kind": "file"
+            },
+            {
+              "key": "args",
+              "label": "Arguments",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "section": "Processes",
+          "title": "Stop processes",
+          "effect": "Terminate these processes. Unsaved data may be lost.",
+          "action": "kill",
+          "dangerous": true,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "pids",
+              "label": "Process IDs · comma-separated",
+              "kind": "pids"
+            }
+          ]
+        },
+        {
+          "section": "Cleanup",
+          "title": "Clean temporary files",
+          "effect": "Delete eligible server temporary files.",
+          "action": "clean_temp",
+          "dangerous": false,
+          "fixed": {},
+          "fields": []
+        },
+        {
+          "section": "Logs & files",
+          "title": "Export logs to Telegram",
+          "effect": "Prepare server logs and send the archive to the configured chat.",
+          "action": "exportlogs",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "scope",
+              "label": "Logs",
+              "options": [
+                "all",
+                "system",
+                "application"
+              ]
+            }
+          ]
+        },
+        {
+          "section": "Logs & files",
+          "title": "Send file to Telegram",
+          "effect": "Send this server file to the configured Telegram chat.",
+          "action": "send_file",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "path",
+              "label": "Server file",
+              "kind": "file"
+            }
+          ]
+        },
+        {
+          "section": "Recovery rules",
+          "title": "Automation rule",
+          "effect": "Add or remove an automation rule. Service watch uses a Windows service name.",
+          "action": "automation",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "list",
+              "label": "List",
+              "options": [
+                "watch",
+                "keepalive",
+                "svcwatch"
+              ]
+            },
+            {
+              "key": "op",
+              "label": "Operation",
+              "options": [
+                "add",
+                "del"
+              ]
+            },
+            {
+              "key": "name",
+              "label": "Process or Windows service name"
+            },
+            {
+              "key": "ram_mb",
+              "label": "Memory threshold MiB",
+              "kind": "int",
+              "optional": true
+            },
+            {
+              "key": "run",
+              "label": "Restart command",
+              "optional": true
+            }
+          ]
+        },
+        {
+          "section": "Power controls",
+          "title": "Reboot server",
+          "effect": "Restart Windows. All active users may be disconnected.",
+          "action": "reboot",
+          "dangerous": true,
+          "fixed": {},
+          "fields": []
+        },
+        {
+          "section": "Power controls",
+          "title": "Shut down server",
+          "effect": "Power off Windows. Remote access will stop.",
+          "action": "shutdown",
+          "dangerous": true,
+          "fixed": {},
+          "fields": []
+        },
+        {
+          "section": "Power controls",
+          "title": "Cancel scheduled restart",
+          "effect": "Cancel the server's pending restart if supported.",
+          "action": "cancel_restart",
+          "dangerous": false,
+          "fixed": {},
+          "fields": []
+        }
+      ]
+    },
+    {
+      "id": "Updates",
+      "title": "Updates",
+      "description": "Validated bot and panel releases",
+      "documents": [
+        {
+          "label": "Suite updater",
+          "path": "/api/suite-update",
+          "section": "Suite updates"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Suite updates",
+          "title": "Check for suite updates",
+          "effect": "Check the validated release channel.",
+          "action": "suite_update",
+          "dangerous": false,
+          "fixed": {
+            "op": "check"
+          },
+          "fields": []
+        },
+        {
+          "section": "Suite updates",
+          "title": "Install suite update",
+          "effect": "Install the validated bot/panel release. Services restart during installation.",
+          "action": "suite_update",
+          "dangerous": false,
+          "fixed": {
+            "op": "apply"
+          },
+          "fields": []
+        },
+        {
+          "section": "Update policy",
+          "title": "Configure automatic updates",
+          "effect": "Save the automatic update policy.",
+          "action": "suite_update",
+          "dangerous": false,
+          "fixed": {
+            "op": "configure"
+          },
+          "fields": [
+            {
+              "key": "enabled",
+              "label": "Enabled",
+              "kind": "bool",
+              "options": [
+                "true",
+                "false"
+              ]
+            },
+            {
+              "key": "hours",
+              "label": "Check interval hours",
+              "kind": "int"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Access",
+      "title": "Private access",
+      "description": "Tailscale, passkeys and owner approval",
+      "documents": [
+        {
+          "label": "Private access",
+          "path": "/api/setup",
+          "section": "Private access"
+        },
+        {
+          "label": "App sessions",
+          "path": "/api/mobile/v1/sessions",
+          "section": "App sessions"
+        }
+      ],
+      "tools": []
+    },
+    {
+      "id": "Settings",
+      "title": "Settings & alerts",
+      "description": "Monitoring thresholds, notifications and permissions",
+      "documents": [
+        {
+          "label": "Settings",
+          "path": "/api/settings",
+          "section": "Monitoring policy"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Advanced settings",
+          "title": "Change setting",
+          "effect": "Save this server setting using its documented key and value.",
+          "action": "settings_set",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "key",
+              "label": "Setting key"
+            },
+            {
+              "key": "value",
+              "label": "Value"
+            }
+          ]
+        },
+        {
+          "section": "Alert delivery",
+          "title": "Mute alerts",
+          "effect": "Mute Telegram alerts for this many minutes.",
+          "action": "mute",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "minutes",
+              "label": "Minutes",
+              "kind": "int"
+            }
+          ]
+        },
+        {
+          "section": "Alert delivery",
+          "title": "Resume alerts",
+          "effect": "Stop the alert mute.",
+          "action": "mute",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "off",
+              "label": "Resume",
+              "kind": "bool",
+              "options": [
+                "true"
+              ]
+            }
+          ]
+        },
+        {
+          "section": "Alert delivery",
+          "title": "Send test alert",
+          "effect": "Send a test notification to the configured Telegram chat.",
+          "action": "test_alert",
+          "dangerous": false,
+          "fixed": {},
+          "fields": []
+        }
+      ]
+    },
+    {
+      "id": "Processes",
+      "title": "Processes",
+      "description": "Current CPU, memory and process controls",
+      "documents": [],
+      "tools": []
+    },
+    {
+      "id": "LocalUsers",
+      "title": "Local users",
+      "description": "Local accounts and reviewed account changes",
+      "documents": [
+        {
+          "label": "Local users",
+          "path": "/api/users",
+          "section": "Windows accounts"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Windows accounts",
+          "title": "Manage local user",
+          "effect": "Change a Windows account. Passwords are not shown in the review.",
+          "action": "user",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "op",
+              "label": "Operation",
+              "options": [
+                "add",
+                "enable",
+                "disable",
+                "delete",
+                "password",
+                "rename"
+              ]
+            },
+            {
+              "key": "name",
+              "label": "User name"
+            },
+            {
+              "key": "value",
+              "label": "Password or new name when required",
+              "kind": "secret",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "History",
+      "title": "Resource history",
+      "description": "Recorded CPU, memory, network and storage",
+      "documents": [],
+      "tools": []
+    },
+    {
+      "id": "SystemTools",
+      "title": "System tools",
+      "description": "Services and programs",
+      "documents": [
+        {
+          "label": "Services",
+          "path": "/api/services",
+          "section": "Services"
+        },
+        {
+          "label": "System information",
+          "path": "/api/sysinfo",
+          "section": "System information"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Services",
+          "title": "Manage service",
+          "effect": "Start, stop or restart a Windows service.",
+          "action": "service",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "name",
+              "label": "Service name"
+            },
+            {
+              "key": "mode",
+              "label": "Operation",
+              "options": [
+                "start",
+                "stop",
+                "restart"
+              ]
+            }
+          ]
+        },
+        {
+          "section": "Programs",
+          "title": "Start program",
+          "effect": "Start this program on the server.",
+          "action": "start_program",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "path",
+              "label": "Program path",
+              "kind": "file"
+            },
+            {
+              "key": "args",
+              "label": "Arguments",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Automation",
+      "title": "Automation",
+      "description": "Watch, keep alive and process rules",
+      "documents": [
+        {
+          "label": "Watch rules",
+          "path": "/api/automation?list=watch",
+          "section": "Recovery rules"
+        },
+        {
+          "label": "Keep alive",
+          "path": "/api/automation?list=keepalive",
+          "section": "Recovery rules"
+        },
+        {
+          "label": "Service watch",
+          "path": "/api/automation?list=svcwatch",
+          "section": "Recovery rules"
+        }
+      ],
+      "tools": [
+        {
+          "section": "Recovery rules",
+          "title": "Automation rule",
+          "effect": "Add or remove an automation rule. Service watch uses a Windows service name.",
+          "action": "automation",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "list",
+              "label": "List",
+              "options": [
+                "watch",
+                "keepalive",
+                "svcwatch"
+              ]
+            },
+            {
+              "key": "op",
+              "label": "Operation",
+              "options": [
+                "add",
+                "del"
+              ]
+            },
+            {
+              "key": "name",
+              "label": "Process or Windows service name"
+            },
+            {
+              "key": "ram_mb",
+              "label": "Memory threshold MiB",
+              "kind": "int",
+              "optional": true
+            },
+            {
+              "key": "run",
+              "label": "Restart command",
+              "optional": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Diagnostics",
+      "title": "Diagnostics",
+      "description": "Read-only server reports",
+      "documents": [],
+      "tools": []
+    },
+    {
+      "id": "Reference",
+      "title": "Command reference",
+      "description": "Server command documentation",
+      "documents": [
+        {
+          "label": "Command reference",
+          "path": "/api/docs",
+          "section": "Command reference"
+        }
+      ],
+      "tools": []
+    },
+    {
+      "id": "Maintenance",
+      "title": "Maintenance",
+      "description": "Cleanup, logs and power controls",
+      "documents": [],
+      "tools": [
+        {
+          "section": "Cleanup",
+          "title": "Clean temporary files",
+          "effect": "Delete eligible server temporary files.",
+          "action": "clean_temp",
+          "dangerous": false,
+          "fixed": {},
+          "fields": []
+        },
+        {
+          "section": "Logs & files",
+          "title": "Export logs to Telegram",
+          "effect": "Prepare server logs and send the archive to the configured chat.",
+          "action": "exportlogs",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "scope",
+              "label": "Logs",
+              "options": [
+                "all",
+                "system",
+                "application"
+              ]
+            }
+          ]
+        },
+        {
+          "section": "Logs & files",
+          "title": "Send file to Telegram",
+          "effect": "Send this server file to the configured Telegram chat.",
+          "action": "send_file",
+          "dangerous": false,
+          "fixed": {},
+          "fields": [
+            {
+              "key": "path",
+              "label": "Server file",
+              "kind": "file"
+            }
+          ]
+        },
+        {
+          "section": "Power controls",
+          "title": "Reboot server",
+          "effect": "Restart Windows. All active users may be disconnected.",
+          "action": "reboot",
+          "dangerous": true,
+          "fixed": {},
+          "fields": []
+        },
+        {
+          "section": "Power controls",
+          "title": "Shut down server",
+          "effect": "Power off Windows. Remote access will stop.",
+          "action": "shutdown",
+          "dangerous": true,
+          "fixed": {},
+          "fields": []
+        },
+        {
+          "section": "Power controls",
+          "title": "Cancel scheduled restart",
+          "effect": "Cancel the server's pending restart if supported.",
+          "action": "cancel_restart",
+          "dangerous": false,
+          "fixed": {},
+          "fields": []
+        }
+      ]
+    }
+  ],
+  "providers": {
+    "drive": [],
+    "onedrive": [],
+    "dropbox": [],
+    "s3": [
+      "provider",
+      "access_key_id",
+      "secret_access_key",
+      "endpoint",
+      "region"
+    ],
+    "b2": [
+      "account",
+      "key",
+      "endpoint"
+    ],
+    "sftp": [
+      "host",
+      "user",
+      "pass",
+      "port",
+      "key_file"
+    ],
+    "ftp": [
+      "host",
+      "user",
+      "pass",
+      "port"
+    ],
+    "webdav": [
+      "url",
+      "vendor",
+      "user",
+      "pass"
+    ]
+  },
+  "demo": {
+    "/api/security": {
+      "blocked": {
+        "203.0.113.10": {
+          "reason": "Repeated failed logins"
+        }
+      },
+      "sessions": [
+        {
+          "user": "demo-user",
+          "state": "active"
+        }
+      ]
+    },
+    "/api/rdp": {
+      "port": 3389,
+      "allow_active": true,
+      "allowed_ips": [
+        "100.64.1.10"
+      ],
+      "lockdown": false,
+      "panic": false,
+      "blocked_count": 2
+    },
+    "/api/traps": {
+      "items": [
+        {
+          "name": "example-trap",
+          "enabled": true
+        }
+      ]
+    },
+    "/api/backup": {
+      "installed": true,
+      "worker": {
+        "state": "idle"
+      },
+      "last": {
+        "state": "verified",
+        "files": 42
+      },
+      "items": [
+        {
+          "name": "Backup_example.zip",
+          "size": 524288000,
+          "modified": 1795650000
+        }
+      ],
+      "settings": {
+        "schedule_enabled": true,
+        "keep_local_copies": 3
+      }
+    },
+    "/api/setup": {
+      "backup": {
+        "retention_editable": true,
+        "keep_local_copies": 3,
+        "sources": [
+          "C:\\Projects",
+          "C:\\Documents"
+        ],
+        "schedule": {
+          "enabled": true,
+          "mode": "daily",
+          "time": "03:00"
+        },
+        "timezone": "Server timezone"
+      },
+      "cloud": {
+        "healthy": true,
+        "version": "rclone",
+        "remotes": [
+          "drive:"
+        ],
+        "image_target": "drive:Images",
+        "backup_targets": [
+          "drive:"
+        ],
+        "folder": "Backups"
+      },
+      "images": {
+        "enabled": true,
+        "files": [
+          {
+            "path": "D:\\Images\\System.vhdx",
+            "size": 53687091200,
+            "modified": 1795650000
+          }
+        ],
+        "phase": "done",
+        "percent": 100
+      },
+      "remote": {
+        "mode": "Private Tailscale",
+        "authentication": "Passkey"
+      }
+    },
+    "/api/setup/jobs": {
+      "jobs": [
+        {
+          "op": "authorize",
+          "state": "done",
+          "message": "Cloud account connected"
+        }
+      ]
+    },
+    "/api/users": {
+      "items": [
+        {
+          "name": "demo-user",
+          "enabled": true
+        },
+        {
+          "name": "backup-user",
+          "enabled": false
+        }
+      ]
+    },
+    "/api/stats": {
+      "sessions": [
+        {
+          "user": "demo-user",
+          "session": "rdp-tcp#1",
+          "id": "2",
+          "state": "active"
+        }
+      ]
+    },
+    "/api/services": {
+      "items": [
+        {
+          "name": "TermService",
+          "status": "Running",
+          "display_name": "Remote Desktop Services"
+        }
+      ]
+    },
+    "/api/automation?list=watch": {
+      "items": [
+        {
+          "name": "example-service.exe",
+          "ram_mb": 1024
+        }
+      ]
+    },
+    "/api/automation?list=keepalive": {
+      "items": [
+        {
+          "name": "example-service.exe",
+          "ram_mb": 1024
+        }
+      ]
+    },
+    "/api/suite-update": {
+      "installed": true,
+      "current": "sample-commit",
+      "settings": {
+        "enabled": true,
+        "interval_hours": 24
+      },
+      "state": {
+        "phase": "current",
+        "message": "Up to date"
+      },
+      "next_check": 1795736400
+    },
+    "/api/mobile/v1/sessions": {
+      "items": [
+        {
+          "id": "sample-session",
+          "scope": "monitoring:read",
+          "created": 1795650000,
+          "expires": 1795651800
+        }
+      ]
+    },
+    "/api/settings": {
+      "groups": [
+        {
+          "name": "Resource alerts",
+          "items": [
+            {
+              "key": "cpu",
+              "label": "CPU warning threshold",
+              "type": "number",
+              "value": 80
+            },
+            {
+              "key": "image_enabled",
+              "label": "System imaging",
+              "type": "bool",
+              "value": true
+            }
+          ]
+        }
+      ]
+    },
+    "/api/sysinfo": {
+      "hostname": "Preview Windows server",
+      "os": "Windows Server 2022",
+      "version": "Sample build",
+      "arch": "AMD64",
+      "cores": 8,
+      "ram_total": 12884901888,
+      "uptime_s": 86400,
+      "boot": 1795650000,
+      "disks": [
+        {
+          "dev": "C:\\",
+          "total": 214748364800,
+          "free": 141733920768
+        }
+      ]
+    },
+    "/api/automation?list=svcwatch": {
+      "items": [
+        {
+          "name": "TermService"
+        }
+      ]
+    },
+    "/api/docs": {
+      "status": "No sample entries"
+    },
+    "/api/usage": {
+      "events": 8,
+      "by_actor": {
+        "owner": 8
+      },
+      "by_action": {
+        "backup_now": 7,
+        "test_alert": 1
+      },
+      "by_status": {
+        "ok": 8
+      }
+    }
+  }
+}
