@@ -37,8 +37,8 @@ python panel_auth_test.py --mobile-pairing run
 ```
 
 Open `http://localhost:18499/mobile/authorize` locally. This is an explicit
-loopback TEST exception. The Android app still accepts only private HTTPS
-`.ts.net` origins, never loopback HTTP or public IP login.
+loopback TEST exception. The Android app requires an exact HTTPS DNS hostname
+with an optional port; it rejects loopback HTTP and direct IP addresses.
 
 The runner uses its own SQLite credential database under ignored
 `test-runtime/panel-auth/`. It starts **no Telegram bot**. For a human TEST key,
@@ -86,9 +86,10 @@ Test the following on the phone against an isolated private TEST endpoint:
 existing-key login, new-key approval/rejection, code matching, explicit consent,
 automatic return, app restart, real readings, offline recovery and logout.
 
-After approval for a production rollout: deploy the reviewed code and required
-assets, keep the panel on loopback/Tailscale, enable `mobile_pairing_enabled`
-explicitly, restart the panel, verify HTTPS health/capability and repeat phone
-acceptance. Existing Passkeys remain in their existing credential store. Disable
-the capability and restart to roll back; pending handoffs and app sessions are
-memory-only and do not survive restart. No update or enablement was performed.
+For a configured private panel, `private-enable` enables mobile pairing by
+default. On an existing installation, run
+`python webconsole/RDPWebConsole.py private-enable https://HOST[:PORT] --mobile-pairing`,
+restart the panel and confirm with `python rdp_suite.py bridge-check`. To turn
+pairing off, use `--no-mobile-pairing` and restart. Existing Passkeys remain in
+their credential store; in-memory pending handoffs and sessions do not survive
+a restart.

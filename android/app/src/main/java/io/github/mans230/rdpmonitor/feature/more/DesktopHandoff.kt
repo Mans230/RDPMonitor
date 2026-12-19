@@ -15,7 +15,7 @@ import io.github.mans230.rdpmonitor.ui.theme.Muted
 
 internal fun privateDesktopAddress(origin: String?, port: Int?): String? {
     if (origin == null || port == null || port !in 1..65535) return null
-    val host = runCatching { PrivateOrigin.parse(origin) }.getOrNull()?.removePrefix("https://") ?: return null
+    val host = runCatching { java.net.URI(PrivateOrigin.parse(origin)).host }.getOrNull() ?: return null
     return "$host:$port"
 }
 
@@ -27,7 +27,7 @@ internal fun DesktopHandoff(origin: String?, port: Int?) {
     CossPanel(inset = 14.dp) {
         Text("Remote desktop")
         Text(endpoint, color = Muted)
-        CossButton(onClick = {
+        CossButton(accent = true, onClick = {
             val intent = Intent(Intent.ACTION_VIEW, "rdp://full%20address=s:$endpoint".toUri())
                 .setPackage("com.microsoft.rdc.androidx")
             try {

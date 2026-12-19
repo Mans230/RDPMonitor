@@ -7,17 +7,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,12 +65,18 @@ internal fun processCountText(count: Int?): String = when {
 @Composable
 internal fun RunningApps(snapshot: Snapshot, modifier: Modifier = Modifier,
     loadHistory: (suspend (String) -> DataResult<List<AppHistoryPoint>>)? = null,
-    loadIcon: (suspend (String) -> String?)? = null) {
+    loadIcon: (suspend (String) -> String?)? = null, focus: SearchHit? = null) {
     val apps = snapshot.apps
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusedApp by remember { mutableStateOf<SearchHit?>(null) }
+    LaunchedEffect(focus?.app) {
+        focus?.app?.takeIf { it.isNotBlank() }?.let { selected = it; focusedApp = focus }
+    }
     selected?.let { name ->
-        AppReadingDialog(name, apps?.firstOrNull { it.name == name }, snapshot.ramTotal,
-            snapshot.capturedAt, loadHistory) { selected = null }
+        val row = apps?.firstOrNull { it.name == name } ?: focusedApp?.takeIf { it.app == name }?.let {
+            AppGroup(name, it.cpu, it.memoryBytes, null, null, null)
+        }
+        AppReadingDialog(name, row, snapshot.ramTotal, snapshot.capturedAt, loadHistory) { selected = null }
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         when {
@@ -87,23 +88,13 @@ internal fun RunningApps(snapshot: Snapshot, modifier: Modifier = Modifier,
 }
 
 @Composable private fun MissingAppGroups() {
-    CossFrame("Running apps", "Executable groups reported by the server for the current sample.") {
-        CossPanel {
-            Text("This server did not include application groups in its monitoring sample.", style = MaterialTheme.typography.bodyMedium)
-            Text("Individual readings are available in Processes when the server reports them.",
-                color = Muted, style = MaterialTheme.typography.bodyMedium)
-        }
-    }
+    EmptyState("No app groups in this sample",
+        "This server did not include application groups in its monitoring sample. Individual readings are in Processes when reported.")
 }
 
 @Composable private fun EmptyAppGroups() {
-    CossFrame("Running apps", "Executable groups reported by the server for the current sample.") {
-        CossPanel {
-            Text("The server reported no application groups for this sample.", style = MaterialTheme.typography.bodyMedium)
-            Text("Process readings, if the server returned any, are listed in the Processes tab.",
-                color = Muted, style = MaterialTheme.typography.bodyMedium)
-        }
-    }
+    EmptyState("No app groups reported",
+        "The server reported no application groups for this sample. Process readings, if returned, are listed in Processes.")
 }
 
 @Composable private fun AppGroupsBody(snapshot: Snapshot, apps: List<AppGroup>, loadIcon: (suspend (String) -> String?)?, open: (String) -> Unit) {
@@ -128,11 +119,10 @@ internal fun RunningApps(snapshot: Snapshot, modifier: Modifier = Modifier,
                 Text("No applications match this filter.", color = Muted)
                 CossTextButton(onClick = { query = "" }) { Text("Clear filter") }
             } else {
-                val listHeight = (LocalConfiguration.current.screenHeightDp * .40f).dp.coerceIn(220.dp, 360.dp)
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = listHeight).testTag("running-apps-list")) {
-                    itemsIndexed(rows, key = { _, row -> row.name }) { index, row ->
+                Column(Modifier.fillMaxWidth().testTag("running-apps-list")) {
+                    rows.forEachIndexed { index, row ->
                         if (index > 0) HorizontalDivider(color = Rule)
-                        AppGroupRow(row, loadIcon) { open(row.name) }
+                        AppGroupRow(row, index, loadIcon) { open(row.name) }
                     }
                 }
             }
@@ -142,8 +132,8 @@ internal fun RunningApps(snapshot: Snapshot, modifier: Modifier = Modifier,
         color = Muted, style = MaterialTheme.typography.bodySmall)
 }
 
-@Composable private fun AppGroupRow(row: AppGroup, loadIcon: (suspend (String) -> String?)?, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().motionClickable(onClick = open).padding(vertical = 10.dp).testTag("running-app-${row.name}"),
+@Composable private fun AppGroupRow(row: AppGroup, index: Int, loadIcon: (suspend (String) -> String?)?, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().staggered(index, maxIndex = 7).motionClickable(onClick = open).heightIn(min = 48.dp).padding(vertical = 10.dp).testTag("running-app-${row.name}"),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         ApplicationIcon(row.name, loadIcon)
         Column(Modifier.weight(1f),
@@ -171,7 +161,7 @@ internal fun RunningApps(snapshot: Snapshot, modifier: Modifier = Modifier,
         val encoded = loadIcon?.invoke(name) ?: return@produceState
         value = withContext(Dispatchers.Default) { decodeIcon(encoded) }
     }
-    Surface(shape = RoundedCornerShape(10.dp), color = Tray) {
+    Surface(shape = RoundedCornerShape(LiquidRadius.Icon), color = Tray) {
         Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
             val icon = bitmap
             if (icon == null) Text(name.take(1).uppercase(Locale.ROOT), style = MaterialTheme.typography.labelLarge)
@@ -192,11 +182,11 @@ private fun decodeIcon(encoded: String): ImageBitmap? {
 
 @Composable private fun AppReadingDialog(name: String, app: AppGroup?, hostMemory: Long?, capturedAt: Long,
     loadHistory: (suspend (String) -> DataResult<List<AppHistoryPoint>>)?, close: () -> Unit) {
-    AlertDialog(
+    CossDialog(
         onDismissRequest = close,
         title = { Text(name) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (app == null) Text("This application group is absent from the current sample.")
                 else {
                     MetricRow("Host CPU share", appCpuText(app.cpu))
@@ -215,7 +205,7 @@ private fun decodeIcon(encoded: String): ImageBitmap? {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = close) { Text("Done") } }
+        confirmButton = { CossTextButton(onClick = close, modifier = Modifier.fillMaxWidth()) { Text("Done") } }
     )
 }
 
@@ -230,7 +220,7 @@ private fun decodeIcon(encoded: String): ImageBitmap? {
     }
     Text("Last 24 hours", style = MaterialTheme.typography.titleMedium)
     when (val current = result) {
-        null -> Text("Loading application history.", color = Muted)
+        null -> LoadingSkeleton()
         DataResult.PairingUnavailable -> Text("This server version does not provide application history.", color = Muted)
         DataResult.SignInRequired -> Text("Reconnect to this server to load application history.", color = Muted)
         is DataResult.Failed -> {

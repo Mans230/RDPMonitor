@@ -2,8 +2,6 @@ package io.github.mans230.rdpmonitor.feature.more
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -58,7 +56,7 @@ internal fun validBackupSchedule(mode: String, value: String): Boolean {
         error?.let { Notice(it, true) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Changes need review.", Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall)
-            CossButton(onClick = {
+            CossButton(accent = true, onClick = {
                 if (enabled == null || !validBackupSchedule(mode, value)) error = "Choose a valid schedule before reviewing."
                 else {
                     val values = mutableMapOf("mode" to mode, "value" to value, "enabled" to enabled.toString())
@@ -124,8 +122,8 @@ internal fun validBackupSchedule(mode: String, value: String): Boolean {
     }) {
         CossPanel {
             if (details.sources.isNullOrEmpty()) Text(if (details.sources == null) "Source list unavailable." else "No source folders configured.", color = Muted)
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) { itemsIndexed(details.sources.orEmpty()) { index, path ->
-                Row(Modifier.fillMaxWidth().motionClickable(enabled = canEdit) {
+            Column(Modifier.fillMaxWidth()) { details.sources.orEmpty().forEachIndexed { index, path ->
+                Row(Modifier.fillMaxWidth().staggered(index, maxIndex = 7).motionClickable(enabled = canEdit) {
                     selectedSources = if (path in selectedSources) selectedSources - path else selectedSources + path
                 }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(path in selectedSources, { checked -> selectedSources = if (checked) selectedSources + path else selectedSources - path }, enabled = canEdit, modifier = Modifier.testTag("backup-source-$index"))
@@ -144,9 +142,9 @@ internal fun validBackupSchedule(mode: String, value: String): Boolean {
     } ?: "Archive list unavailable") {
         CossPanel {
             if (details.archives?.isEmpty() == true) Text("No local archives were reported.", color = Muted)
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) { itemsIndexed(details.archives.orEmpty()) { index, archive ->
+            Column(Modifier.fillMaxWidth()) { details.archives.orEmpty().forEachIndexed { index, archive ->
                 if (index > 0) HorizontalDivider(color = Rule)
-                Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { inspected = archive }.testTag("archive-$index"),
+                Row(Modifier.fillMaxWidth().staggered(index, maxIndex = 7).heightIn(min = 50.dp).motionClickable { inspected = archive }.testTag("archive-$index"),
                     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(CossIcons.FileArchive, null, Modifier.size(21.dp), tint = Muted)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {

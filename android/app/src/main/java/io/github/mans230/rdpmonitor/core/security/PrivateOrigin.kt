@@ -4,18 +4,26 @@ import java.net.URI
 import java.util.Locale
 
 object PrivateOrigin {
+    private val label = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
     fun parse(input: String): String {
         val uri = URI(input.trim())
-        val host = uri.host?.lowercase(Locale.ROOT) ?: error("Enter a complete private HTTPS address.")
-        require(uri.scheme == "https" && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null) {
-            "Use the HTTPS Tailscale address without passwords, tokens or query parameters."
+        require(uri.scheme.equals("https", ignoreCase = true) && uri.rawUserInfo == null &&
+            uri.rawQuery == null && uri.rawFragment == null && (uri.rawPath == "" || uri.rawPath == "/")) {
+            "Use your server's private HTTPS address without a path, query, or fragment."
         }
-        require(uri.port == -1 || uri.port == 443) { "Use the standard HTTPS Tailscale Serve address." }
-        require(uri.rawPath.isNullOrEmpty() || uri.rawPath == "/") { "Enter the server address without a page path." }
-        require(host.endsWith(".ts.net") && host.length <= 253 && host.split('.').all {
-            it.matches(Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"))
-        }) { "Use the server's private .ts.net hostname; public IP access is not supported." }
-        return "https://$host"
+        val host = uri.host?.lowercase(Locale.ROOT) ?: error("Enter a valid private HTTPS hostname.")
+        val suffix = host.substringAfterLast('.')
+        require(host.length <= 253 && '.' in host && !host.endsWith(".localhost") &&
+            suffix.isNotEmpty() && suffix[0] in 'a'..'z' && host.split('.').all(label::matches)) {
+            "Use a private DNS hostname, not a local address or IP literal."
+        }
+        val port = uri.port
+        require((port == -1 && uri.rawAuthority.equals(host, ignoreCase = true)) ||
+            (port in 1..65535 && uri.rawAuthority.equals("$host:$port", ignoreCase = true))) {
+            "Enter a valid HTTPS port."
+        }
+        return if (port == -1 || port == 443) "https://$host" else "https://$host:$port"
     }
 
     fun sameServerUrl(origin: String, input: String): String {

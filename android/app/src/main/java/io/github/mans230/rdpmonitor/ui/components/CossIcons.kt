@@ -21,6 +21,5 @@ object CossIcons {
     val ListFilter by lazy { vector("list-filter", listOf("M2 5h20", "M6 12h12", "M9 19h6")) }
     val Activity by lazy { vector("activity", listOf("M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2")) }
     val Server by lazy { vector("server", listOf("M4 2H20A2 2 0 0 1 22 4V8A2 2 0 0 1 20 10H4A2 2 0 0 1 2 8V4A2 2 0 0 1 4 2Z", "M4 14H20A2 2 0 0 1 22 16V20A2 2 0 0 1 20 22H4A2 2 0 0 1 2 20V16A2 2 0 0 1 4 14Z", "M6 6h.01M6 18h.01")) }
-    val ServerThin by lazy { vector("server", listOf("M4 2H20A2 2 0 0 1 22 4V8A2 2 0 0 1 20 10H4A2 2 0 0 1 2 8V4A2 2 0 0 1 4 2Z", "M4 14H20A2 2 0 0 1 22 16V20A2 2 0 0 1 20 22H4A2 2 0 0 1 2 20V16A2 2 0 0 1 4 14Z", "M6 6h.01M6 18h.01"), 1.4f) }
     val X by lazy { vector("x", listOf("M18 6 6 18", "m6 6 12 12")) }
 }

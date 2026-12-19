@@ -32,6 +32,21 @@ import java.io.File
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GoogleEntryJourneyTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    @Test fun googleFailureHasADirectLocalRecoveryWithoutGrantingServerAccess() {
+        val result = CompletableDeferred<GoogleProfile>()
+        val model = start(result)
+        ui.onNodeWithText("Continue with Google").performClick()
+        ui.runOnIdle { result.completeExceptionally(IllegalStateException("Fixture provider failed")) }
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("Signing in").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithText("Continue without Google").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Connect your server").assertIsDisplayed()
+        ui.runOnIdle {
+            assertNotNull(DeviceStore(ui.activity).accountOwner())
+            assertNull(ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE).getString("subject", null))
+            assertFalse(model.state.value.connected)
+            assertFalse(model.state.value.administration)
+        }
+    }
     private fun start(result: CompletableDeferred<GoogleProfile>): RdpViewModel {
         // Keep each Robolectric application's profile storage isolated from cached default factories.
         val model = ViewModelProvider(ui.activity, ViewModelProvider.AndroidViewModelFactory(ui.activity.application))[RdpViewModel::class.java]
@@ -44,11 +59,11 @@ class GoogleEntryJourneyTest {
     @Test fun googleProviderSuccessOpensConnectorsWithoutGrantingServerAccess() {
         val result = CompletableDeferred<GoogleProfile>()
         val model = start(result)
-        ui.onNodeWithText("Get started").performClick()
         ui.onNodeWithText("Continue with Google").performClick()
         ui.onNodeWithText("Signing in").assertIsDisplayed()
+        ui.onNodeWithText("Continue without Google").assertIsNotEnabled()
         ui.runOnIdle { result.complete(GoogleProfile("fixture-google-subject", "fixture@example.test", "Sample account")) }
-        ui.onNodeWithText("Add your server.").assertIsDisplayed()
+        ui.onNodeWithText("Connect your server").assertIsDisplayed()
         ui.onNodeWithText("Server name").assertIsDisplayed()
         ui.runOnIdle {
             val preferences = ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
@@ -59,19 +74,20 @@ class GoogleEntryJourneyTest {
             assertNull(model.state.value.review)
         }
     }
-    @Test fun pairingLinkAfterGoogleSignInRequiresExplicitConfirmation() {
-        val result = CompletableDeferred<GoogleProfile>()
-        val model = start(result)
+    @Test fun incomingPairingLinkShowsConfirmationBeforeSelectingAnyWorkspace() {
+        val model = start(CompletableDeferred())
         val token = "A".repeat(43)
         ui.runOnIdle {
             model.receivePairingLink("io.github.mans230.rdpmonitor://pair/confirm?host=work.tailnet.ts.net&invite=$token")
         }
-        ui.onNodeWithText("Continue with Google").assertIsDisplayed().performClick()
-        ui.runOnIdle { result.complete(GoogleProfile("invite-fixture", "fixture@example.test", "Fixture")) }
         ui.onNodeWithText("Confirm connection").assertIsDisplayed()
         ui.onNodeWithText("work.tailnet.ts.net").assertIsDisplayed()
         ui.onNodeWithText(token).assertDoesNotExist()
-        ui.runOnIdle { assertFalse(model.state.value.busy); assertFalse(model.state.value.connected) }
+        ui.runOnIdle {
+            assertNull(DeviceStore(ui.activity).accountOwner())
+            assertFalse(model.state.value.busy)
+            assertFalse(model.state.value.connected)
+        }
         capture("390-confirm-pairing", dialog = true)
         ui.onNodeWithText("Cancel").performClick()
         ui.onNodeWithText("Confirm connection").assertDoesNotExist()
@@ -81,9 +97,9 @@ class GoogleEntryJourneyTest {
     @Test fun cancellationReturnsToWelcomeWithRetryAndDoesNotCacheAnIdentity() {
         val result = CompletableDeferred<GoogleProfile>()
         start(result)
-        ui.onNodeWithText("Get started").performClick()
         ui.onNodeWithText("Continue with Google").performClick()
         ui.onNodeWithText("Signing in").assertIsDisplayed()
+        ui.onNodeWithText("Continue without Google").assertIsNotEnabled()
         ui.runOnIdle { result.completeExceptionally(GetCredentialCancellationException()) }
         ui.onNodeWithText("Sign-in cancelled. Try again.").assertExists()
         ui.onNodeWithText("Continue with Google").assertIsEnabled()
@@ -97,12 +113,11 @@ class GoogleEntryJourneyTest {
     @Test fun backDuringSignInCannotCacheALateProviderResult() {
         val result = CompletableDeferred<GoogleProfile>()
         start(result)
-        ui.onNodeWithText("Get started").performClick()
         ui.onNodeWithText("Continue with Google").performClick()
         ui.runOnIdle { ui.activity.onBackPressedDispatcher.onBackPressed() }
         ui.onNodeWithText("Continue with Google").assertIsEnabled()
         ui.runOnIdle { result.complete(GoogleProfile("late-subject", "late@example.test", "Late")) }
-        ui.onNodeWithText("Add your server.").assertDoesNotExist()
+        ui.onNodeWithText("Connect your server").assertDoesNotExist()
         ui.runOnIdle { assertNull(ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE).getString("subject", null)) }
     }
 
@@ -113,7 +128,7 @@ class GoogleEntryJourneyTest {
         val result = CompletableDeferred<GoogleProfile>()
         val model = start(result)
         ui.runOnIdle { assertEquals("Stored profiles", listOf("saved"), DeviceStore(ui.activity).profiles().map { it.id }); assertEquals("Loaded profiles", listOf("saved"), model.state.value.profiles.map { it.id }) }
-        ui.onNodeWithText("Get started").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Open my servers").assertIsDisplayed().performClick()
         ui.onNodeWithText("Server connections").assertIsDisplayed()
         ui.onNodeWithText("Work server").assertIsDisplayed()
         ui.onNodeWithTag("server-saved").performClick()
@@ -125,7 +140,7 @@ class GoogleEntryJourneyTest {
         ui.onNodeWithContentDescription("Go back").performClick()
         ui.onNodeWithText("Server connections").assertIsDisplayed()
         ui.onNodeWithContentDescription("Go back").performClick()
-        ui.onNodeWithText("Get started").performClick()
+        ui.onNodeWithText("Open my servers").performClick()
         ui.onNodeWithText("Server connections").assertIsDisplayed()
         ui.onNodeWithText("Continue with Google").assertDoesNotExist()
         ui.runOnIdle { assertEquals(listOf("saved"), model.state.value.profiles.map { it.id }); assertFalse(model.state.value.connected) }
@@ -133,7 +148,7 @@ class GoogleEntryJourneyTest {
         ui.onNode(hasText("Overview") and hasClickAction()).performClick()
         ui.onNodeWithText("Server disconnected").assertIsDisplayed()
         ui.onNodeWithTag("section-navigation").assertIsDisplayed()
-        ui.onNode(hasText("More") and hasClickAction()).performClick()
+        ui.onNode(hasText("Manage") and hasClickAction()).performClick()
         ui.onNodeWithText("Server tools").assertIsDisplayed()
         ui.onNodeWithText("Server disconnected").assertDoesNotExist()
         ui.onNodeWithContentDescription("Server connections").performClick()
@@ -149,13 +164,12 @@ class GoogleEntryJourneyTest {
         DeviceStore(ui.activity).save(ServerProfile(id = "a", name = "A server", origin = "https://a.tailnet.ts.net"))
         val result = CompletableDeferred<GoogleProfile>()
         start(result)
-        ui.onNodeWithText("Get started").performClick()
+        ui.onNodeWithText("Open my servers").performClick()
         ui.onNodeWithText("A server").assertIsDisplayed()
         ui.onNodeWithText("B server").assertDoesNotExist()
         ui.onNodeWithContentDescription("Account").performClick()
         ui.onNodeWithText("Sign out").performScrollTo().performClick()
         ui.onNodeWithTag("confirm-account-signout").performClick()
-        ui.onNodeWithText("Get started").assertIsDisplayed().performClick()
         ui.onNodeWithText("Continue with Google").performClick()
         ui.runOnIdle { result.complete(GoogleProfile("account-b", "b@example.test", "B")) }
         ui.onNodeWithText("Server connections").assertIsDisplayed()
@@ -163,21 +177,20 @@ class GoogleEntryJourneyTest {
         ui.onNodeWithText("A server").assertDoesNotExist()
     }
 
-    @Test fun mismatchedCachedIdentityRequiresGoogleWithoutExposingOrReassigningProfiles() {
+    @Test fun mismatchedCachedIdentityIsNotExposedInTheNewDeviceWorkspace() {
         val preferences = ui.activity.getSharedPreferences("app_identity", Context.MODE_PRIVATE)
         preferences.edit().putString("connector_owner", "owner-a").putString("subject", "different-owner").commit()
         DeviceStore(ui.activity).save(ServerProfile(id = "private-a", name = "Owner A server", origin = "https://a.tailnet.ts.net"))
         val model = start(CompletableDeferred())
-        ui.onNodeWithText("Get started").performClick()
-        ui.onNodeWithText("Continue with Google").assertIsDisplayed()
+        ui.runOnIdle { assertNull(DeviceStore(ui.activity).accountOwner()) }
+        ui.onNodeWithText("Continue without Google").performClick()
+        ui.onNodeWithText("Connect your server").assertIsDisplayed()
         ui.onNodeWithText("Owner A server").assertDoesNotExist()
         ui.runOnIdle {
-            assertEquals("owner-a", preferences.getString("connector_owner", null))
+            assertTrue(model.state.value.profiles.isEmpty())
+            assertTrue(DeviceStore(ui.activity).accountOwner()!!.startsWith("local:"))
+            preferences.edit().putString("connector_owner", "owner-a").putString("subject", "owner-a").commit()
             assertEquals("private-a", DeviceStore(ui.activity).profiles().single().id)
-            model.connect("Work", "https://work.tailnet.ts.net")
-            assertFalse(model.state.value.busy)
-            assertNull(model.state.value.selected)
-            assertNull(DeviceStore(ui.activity).accountOwner())
         }
     }
 
@@ -186,7 +199,7 @@ class GoogleEntryJourneyTest {
         preferences.edit().putString("connector_owner", "owner-a").putString("subject", "owner-a").commit()
         DeviceStore(ui.activity).save(ServerProfile(id = "owned", name = "Work", origin = "https://work.tailnet.ts.net"))
         val model = start(CompletableDeferred())
-        ui.onNodeWithText("Get started").performClick()
+        ui.onNodeWithText("Open my servers").performClick()
         ui.onNodeWithTag("server-owned").performClick()
         ui.onNodeWithText("Remove saved server").performClick()
         ui.runOnIdle { assertEquals(1, DeviceStore(ui.activity).profiles().size) }
@@ -215,24 +228,22 @@ class GoogleEntryJourneyTest {
         listOf("dark", "light").forEachIndexed { index, theme ->
             if (index == 1) ui.onNodeWithContentDescription("Toggle appearance").performClick()
             capture("$width-onboarding-welcome-$theme")
-            ui.onNodeWithText("Get started").assertIsDisplayed().performClick()
             if (index == 1) {
+                ui.onNodeWithText("Open my servers").assertIsDisplayed().performClick()
                 ui.onNodeWithText("Server connections").assertIsDisplayed()
                 ui.onNodeWithText("Continue with Google").assertDoesNotExist()
                 capture("$width-account-servers-$theme")
                 ui.onNodeWithText("Add server").performClick()
             } else {
-            capture("$width-onboarding-google-$theme")
-            ui.onNodeWithText("Continue with Google").assertIsDisplayed().performClick()
-            if (index == 0) ui.runOnIdle { result.complete(GoogleProfile("screenshot-subject", "fixture@example.test", "Fixture")) }
+                ui.onNodeWithText("Continue with Google").assertIsDisplayed().performClick()
+                ui.runOnIdle { result.complete(GoogleProfile("screenshot-subject", "fixture@example.test", "Fixture")) }
             }
-            ui.onNodeWithText("Add your server.").assertIsDisplayed()
+            ui.onNodeWithText("Connect your server").assertIsDisplayed()
             capture("$width-onboarding-server-$theme")
             val input = ui.onNodeWithContentDescription("Server name").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
             assertEquals("", input)
-            ui.onNodeWithText("Connect server").assertIsDisplayed()
+            ui.onNodeWithText("Check private connection").assertIsDisplayed()
             ui.onNodeWithText("Explore offline demo").assertDoesNotExist()
-            ui.onNodeWithText("Use a private workspace without Google").assertDoesNotExist()
             ui.onNodeWithContentDescription("Go back").performClick()
             ui.onNodeWithText("Server connections").assertIsDisplayed()
             capture("$width-account-servers-$theme")

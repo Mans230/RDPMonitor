@@ -2,21 +2,22 @@
 
 ## Security baseline
 
-Keep Tailscale Serve HTTPS in front of the loopback panel. Keep Passkey sign-in
-and explicit primary-owner Telegram approval for new keys. Never put panel or
+Keep a private HTTPS proxy in front of the loopback panel. Keep Passkey sign-in
+and explicit primary-owner approval for new keys. Never put panel session or
 Telegram tokens into a chat link, app package, QR fixture or committed config.
 The native app cannot read a browser's HTTPOnly cookies. Browser authorization
 must explicitly grant a separate, revocable native session.
 
-The foundation milestone changed Android files only. The TEST pairing milestone
-also implements the protocol below in the panel, disabled by default. It has
-isolated integration coverage; production deployment and a physical Android
-Passkey/browser return test are still outstanding. See TEST_PAIRING.md.
+Code and one-time link pairing are the default monitoring paths. Private
+Passkey setup enables mobile pairing unless the owner opts out. See
+[the Android README](../README.md) for setup and [TEST_PAIRING.md](TEST_PAIRING.md)
+for isolated checks.
 
-## Implemented TEST browser-to-app pairing contract
+## Browser fallback and administration pairing
 
-1. `GET /health` continues to return `ok` and `auth: passkey`. Advertise
-   `mobile_pairing: true` only when the complete flow is implemented.
+1. `GET /health` continues to return `ok` and `auth: passkey`. A capable panel
+   reports `mobile_pairing_supported: true`; `mobile_pairing` separately states
+   whether pairing is available on the current route.
 2. `POST /api/mobile/v1/pairings` receives `code_challenge`,
    `code_challenge_method: S256`, random `state`, and the fixed callback
    `io.github.mans230.rdpmonitor://auth/callback`. Return a same-origin
@@ -38,10 +39,9 @@ Passkey/browser return test are still outstanding. See TEST_PAIRING.md.
    to the exact profile origin, and rejects unexpected callback destinations,
    duplicate parameters, mismatched states and expired pending requests.
 
-The client and opt-in TEST server support this contract. App sessions are limited
-server-side to stats, history, bandwidth usage, session introspection and logout;
-they cannot approve other apps or run any administration endpoint. A custom
-scheme can be intercepted by another app; PKCE prevents an interceptor from
+App monitoring sessions are limited to read endpoints and logout; they cannot
+approve other apps or perform administration. A custom scheme can be intercepted
+by another app. For the browser fallback, PKCE prevents an interceptor from
 redeeming the code without the verifier. Consider verified App Links for a
 future distributable app if a controlled HTTPS association domain is available.
 
@@ -78,3 +78,5 @@ consent. Do not enable CORS globally to accommodate the native client.
 Direct native Credential Manager authentication is another possible future
 design. It needs explicit Android origin verification and a tested association
 with the private server; it is not enabled by copying a web Passkey request.
+
+Private-origin boundary: custom DNS names and HTTPS ports are supported, but DNS syntax does not prove a server is private. The server still enforces its loopback/private-proxy client checks. TLS validation, exact configured origin matching and PKCE remain required. Local `private-enable` enables mobile pairing by default, including reconfiguration; pass `--no-mobile-pairing` to keep it disabled.
