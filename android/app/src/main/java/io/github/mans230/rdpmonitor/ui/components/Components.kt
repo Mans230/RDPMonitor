@@ -112,7 +112,8 @@ fun chartAxisLabels(seconds: Int): List<String> =
     val previous = remember { mutableStateOf<Long?>(null) }
     val shift = remember(sample) {
         val elapsed = previous.value?.let { last -> sample?.minus(last) }
-        Animatable((elapsed?.takeIf { it in 1L..5000L } ?: 0L) / 1000f)
+        // Direct publishes every ten seconds. Longer interruptions should still snap.
+        Animatable((elapsed?.takeIf { it in 1L..15000L } ?: 0L) / 1000f)
     }
     SideEffect { previous.value = sample }
     LaunchedEffect(shift) {
