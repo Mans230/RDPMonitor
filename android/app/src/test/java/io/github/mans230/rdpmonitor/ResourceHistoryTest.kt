@@ -5,16 +5,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import io.github.mans230.rdpmonitor.core.model.ResourcePoint
 import io.github.mans230.rdpmonitor.core.model.Snapshot
 import io.github.mans230.rdpmonitor.feature.overview.ResourceHistory
+import io.github.mans230.rdpmonitor.feature.overview.UsagePanel
 import io.github.mans230.rdpmonitor.feature.overview.resourceHistoryWindows
 import io.github.mans230.rdpmonitor.feature.overview.resourceWindowIsLive
 import io.github.mans230.rdpmonitor.feature.overview.resourceWindowLabel
 import io.github.mans230.rdpmonitor.ui.components.axisAgeLabel
 import io.github.mans230.rdpmonitor.ui.components.chartAxisLabels
+import io.github.mans230.rdpmonitor.ui.components.rememberChartShiftSeconds
 import io.github.mans230.rdpmonitor.ui.theme.RdpTheme
 import org.junit.Assert.*
 import org.junit.Rule
@@ -57,6 +60,54 @@ class ResourceHistoryScreenTest {
 
     private fun page(livePoints: List<ResourcePoint>) {
         ui.setContent { RdpTheme { Column(Modifier.verticalScroll(rememberScrollState())) { ResourceHistory(snapshot(livePoints)) } } }
+    }
+
+    @Test fun summaryUpdatesRollTheWindowAndPreserveGaps() {
+        val before = snapshot(listOf(ResourcePoint(59, 5.0, 7.0), ResourcePoint(0, 7.0, 8.0)))
+        fun next(seconds: Long) = before.copy(liveHistory = emptyList(), capturedAt = before.capturedAt + seconds * 1000)
+        val after = next(2).withOverviewSamples(before)
+        assertEquals(listOf(2, 0), after.liveHistory.map { it.secondsAgo })
+        assertEquals(after.liveHistory, next(2).withOverviewSamples(after).liveHistory)
+        assertNull(next(15).withOverviewSamples(before).liveHistory[1].cpu)
+        assertTrue(next(2).copy(host = "other").withOverviewSamples(before).liveHistory.isEmpty())
+    }
+
+    @Test fun chartSlidesOnNewSamplesAndSnapsAfterAnInterruption() {
+        val timestamp = mutableStateOf(10_000L)
+        lateinit var shift: androidx.compose.runtime.State<Float>
+        ui.setContent { shift = rememberChartShiftSeconds(timestamp.value) }
+        ui.waitForIdle()
+        assertEquals(0f, shift.value, 0f)
+        ui.mainClock.autoAdvance = false
+        ui.runOnIdle { timestamp.value += 2_000L }
+        ui.mainClock.advanceTimeBy(100)
+        assertTrue(shift.value > 0f && shift.value < 2f)
+        ui.mainClock.advanceTimeBy(400)
+        assertEquals(0f, shift.value, 0f)
+        ui.runOnIdle { timestamp.value += 20_000L }
+        ui.mainClock.advanceTimeBy(100)
+        assertEquals(0f, shift.value, 0f)
+        ui.mainClock.autoAdvance = true
+    }
+
+    @Test fun overviewFollowsNewSamplesAndKeepsRecordedHistorySeparate() {
+        val sample = mutableStateOf(snapshot(emptyList()))
+        ui.setContent { RdpTheme { UsagePanel(sample.value, demo = false, paused = sample.value.stale) } }
+        ui.onNodeWithText("No live readings in the last minute.").assertIsDisplayed()
+        ui.runOnIdle { sample.value = snapshot(live) }
+        ui.onNodeWithText("1 min ago").assertIsDisplayed()
+        ui.onNodeWithContentDescription("CPU and memory history", substring = true).assertExists()
+        ui.onNodeWithText("RAM").performClick()
+        ui.runOnIdle { sample.value = snapshot(live + ResourcePoint(0, 40.0, 52.0))
+            .copy(capturedAt = sample.value.capturedAt + 2_000) }
+        ui.onNodeWithContentDescription("Memory history", substring = true).assertExists()
+        ui.runOnIdle { sample.value = sample.value.copy(stale = true) }
+        ui.onNodeWithText("Last update").assertIsDisplayed()
+        ui.onNodeWithText("Now").assertDoesNotExist()
+        ui.onNodeWithText("30 min").performClick()
+        ui.onNodeWithText("30 min ago").assertIsDisplayed()
+        ui.onNodeWithText("24 hours").performClick()
+        ui.onNodeWithText("24 hr ago").assertIsDisplayed()
     }
 
     @Test fun everyWindowDrawsItsOwnSourceAndAxis() {

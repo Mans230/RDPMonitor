@@ -86,7 +86,10 @@ class GoogleMonitorTest {
     @Test @Config(qualifiers = "w768dp-h1024dp-mdpi") fun fleetTablet() = fleetJourney(768)
 
     private fun journey(width: Int) {
-        val state = decodeOverview(sample, 1001000).copy(readingsAt = System.currentTimeMillis())
+        val decoded = decodeOverview(sample, 1001000)
+        val now = System.currentTimeMillis()
+        val state = decoded.copy(readingsAt = now, snapshot = requireNotNull(decoded.snapshot).copy(
+            capturedAt = now, liveHistory = io.github.mans230.rdpmonitor.data.DemoData.snapshot().liveHistory))
         var signedIn by mutableStateOf(false)
         var selected by mutableStateOf(false)
         var page by mutableIntStateOf(0)
@@ -112,6 +115,8 @@ class GoogleMonitorTest {
         ui.onNodeWithText("Server connections").assertDoesNotExist()
         ui.onNodeWithText("Protection").assertDoesNotExist()
         capture("$width-google-overview")
+        ui.onNodeWithText("Compare").performScrollTo()
+        capture("$width-google-live")
         ui.onNodeWithText("Resource history").performScrollTo().performClick()
         ui.onNodeWithText("Compare").assertIsDisplayed()
         ui.onNodeWithContentDescription("Go back").performClick()

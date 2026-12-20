@@ -1,6 +1,13 @@
 package io.github.mans230.rdpmonitor.ui.components
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -100,9 +107,25 @@ fun axisAgeLabel(seconds: Int): String = when {
 fun chartAxisLabels(seconds: Int): List<String> =
     listOf(axisAgeLabel(seconds), axisAgeLabel(seconds / 2).removeSuffix(" ago"), "Now")
 
+@Composable internal fun rememberChartShiftSeconds(liveSampleAt: Long?): State<Float> {
+    val sample = if (LocalMotionEnabled.current) liveSampleAt else null
+    val previous = remember { mutableStateOf<Long?>(null) }
+    val shift = remember(sample) {
+        val elapsed = previous.value?.let { last -> sample?.minus(last) }
+        Animatable((elapsed?.takeIf { it in 1L..5000L } ?: 0L) / 1000f)
+    }
+    SideEffect { previous.value = sample }
+    LaunchedEffect(shift) {
+        if (shift.value > 0f) shift.animateTo(0f, tween(350))
+    }
+    return shift.asState()
+}
+
 @Composable fun ResourceChart(points: List<ResourcePoint>, cpuOnly: Boolean = false, seriesName: String = "CPU",
     day: Boolean = false, maxReading: Double = 100.0,
-    label: (Double) -> String = { "${it.toInt()}%" }, wideScale: Boolean = false, timeRangeSeconds: Int? = null) {
+    label: (Double) -> String = { "${it.toInt()}%" }, wideScale: Boolean = false, timeRangeSeconds: Int? = null,
+    liveSampleAt: Long? = null, endLabel: String = "Now") {
+    val shift = rememberChartShiftSeconds(liveSampleAt)
     val timeRange = timeRangeSeconds ?: if (day) 86_400 else 1_800
     val visible = remember(points, timeRange) { points.filter { it.secondsAgo in 0..timeRange } }
     val ink = Accent; val muted = Muted; val rule = Rule
@@ -119,7 +142,8 @@ fun chartAxisLabels(seconds: Int): List<String> =
             Spacer(Modifier.fillMaxWidth().height(if (cpuOnly) 90.dp else 160.dp).semantics {
                 contentDescription = "${if (cpuOnly) seriesName else "CPU and memory"} history, ${label(0.0)} to ${label(maxReading)}. Missing samples are gaps."
             }.drawWithCache {
-                fun line(get: (ResourcePoint) -> Double?): Path {
+                fun line(get: (ResourcePoint) -> Double?): Pair<Path, List<Offset>> {
+                    val dots = mutableListOf<Offset>()
                     val path = Path(); var started = false
                     visible.forEach { point ->
                         val value = get(point)
@@ -127,22 +151,35 @@ fun chartAxisLabels(seconds: Int): List<String> =
                             val x = size.width * (1 - point.secondsAgo.toFloat() / timeRange)
                             val y = size.height * (1 - (value.coerceIn(0.0, maxReading) / maxReading).toFloat())
                             if (!started) path.moveTo(x, y) else path.lineTo(x, y)
+                            if (timeRange == 60 && (!started || point == visible.last())) dots.add(Offset(x,y))
                             started = true
                         }
                     }
-                    return path
+                    return path to dots
                 }
                 val cpu = line { it.cpu }
                 val ram = if (cpuOnly) null else line { it.ram }
                 val stroke = Stroke(2.dp.toPx())
                 onDrawBehind {
                     repeat(3) { i -> drawLine(rule, Offset(0f, size.height * i / 2), Offset(size.width, size.height * i / 2), 1.dp.toPx()) }
-                    drawPath(cpu, ink, style = stroke)
-                    if (ram != null) drawPath(ram, muted, style = stroke)
+                    if (timeRange == 60) repeat(7) { i ->
+                        val x = size.width * i / 6
+                        drawLine(rule, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+                    }
+                    clipRect {
+                        translate(left = size.width * shift.value / timeRange) {
+                            if (ram != null) {
+                                drawPath(ram.first, muted, style = stroke)
+                                ram.second.forEach { drawCircle(muted, 2.dp.toPx(), it) }
+                            }
+                            drawPath(cpu.first, ink, style = stroke)
+                            cpu.second.forEach { drawCircle(ink, 2.dp.toPx(), it) }
+                        }
+                    }
                 }
             })
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                chartAxisLabels(timeRange).forEach { Text(it, color = Muted, fontSize = 11.sp) }
+                chartAxisLabels(timeRange).forEach { Text(if (it == "Now") endLabel else it, color = Muted, fontSize = 11.sp) }
             }
         }
     }

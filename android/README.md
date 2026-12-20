@@ -107,7 +107,7 @@ available as a fallback and is required for administration.
 ## Implemented
 
 - Private server profiles, health checks, connection feedback and deletion.
-- Native overview: CPU, memory, disks, rates, sessions, and bounded history chart.
+- Overview defaults to a rolling minute of CPU and memory readings. Choose CPU, RAM or Compare, and switch to 30 minutes or 24 hours for recorded history. New readings slide into view. Preview, paused readings and reduced motion use a static chart.
 - Native bandwidth preview: daily totals, download/upload and quota accounting.
 - Activity and process views; grouped Protection, Backups, RDP access, Cloud,
   Commands, Updates and Access workflow outlines.
