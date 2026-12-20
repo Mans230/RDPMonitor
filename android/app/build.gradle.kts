@@ -114,7 +114,11 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.maxHeapSize = "3g"
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            // Shared Actions runners can hit Maven Central's rate limit on SDK checksums.
+            val sdkRepo = if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true")
+                "https://maven-central.storage-download.googleapis.com/maven2"
+            else "https://repo.maven.apache.org/maven2"
+            it.systemProperty("robolectric.dependency.repo.url", sdkRepo)
         }
     }
 }
