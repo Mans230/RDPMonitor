@@ -49,7 +49,7 @@ internal fun decodeMachines(body: String): MachineDirectory {
 @Composable
 internal fun MachinePicker(directory: MachineDirectory?, error: String?,
                            onOpen: (String) -> Unit, retry: () -> Unit, logout: () -> Unit, add: () -> Unit,
-                           health: (() -> Unit)? = null, workspace: (() -> Unit)? = null,
+                           health: (() -> Unit)? = null,
                            exit: (() -> Unit)? = null, offline: @Composable () -> Unit = {}) {
     Surface(Modifier.fillMaxSize(), color = Ground) {
         Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
@@ -66,14 +66,7 @@ internal fun MachinePicker(directory: MachineDirectory?, error: String?,
                     item(key = "header", contentType = "header") {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Spacer(Modifier.height(6.dp))
-                            PageTitle("My VMs", directory?.account?.ifBlank { "Google account" } ?: "")
-                            if (workspace != null) {
-                                Button(onClick = workspace, modifier = Modifier.fillMaxWidth()) {
-                                    Icon(Icons.Outlined.Dashboard, null, Modifier.size(20.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Workspace")
-                                }
-                            }
+                            PageTitle("Servers", directory?.account?.ifBlank { "Google account" } ?: "")
                             if (health != null) {
                                 OutlinedButton(onClick = health, modifier = Modifier.fillMaxWidth()) {
                                     Icon(Icons.Outlined.MonitorHeart, null, Modifier.size(20.dp))
@@ -133,7 +126,7 @@ internal fun MachinePicker(directory: MachineDirectory?, error: String?,
                     modifier = Modifier.padding(vertical = 18.dp).fillMaxWidth().heightIn(min = 56.dp)) {
                     Icon(Icons.Outlined.Add, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Add VM")
+                    Text("Add server")
                 }
             }
         }

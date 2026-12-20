@@ -96,9 +96,9 @@ internal fun GooglePrivacySettings(token: String) {
         }) { Text(if (enabled) "Turn off app lock" else "Turn on app lock") }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Text("Offline snapshots", style = MaterialTheme.typography.titleMedium)
-        Text("Workspace saves encrypted fleet counts and peak usage for 24 hours. Sign out to clear them.",
+        Text("RDPMonitor saves encrypted server counts and peak usage for 24 hours. Sign out to clear them.",
             color = Muted)
-        if (!enabled) Text("Add RDPMonitor · Fleet from your home screen to see dated counts. Open Workspace to refresh.",
+        if (!enabled) Text("Add RDPMonitor · Fleet from your home screen to see dated counts. Open Activity to refresh.",
             color = Muted)
     }
 }

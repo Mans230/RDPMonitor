@@ -56,7 +56,7 @@ class AppJourneyTest {
         if (BuildConfig.GOOGLE_MONITOR && BuildConfig.RELAY_ORIGIN.isBlank()) {
             ui.onNodeWithText("Linked VMs").performSemanticsAction(SemanticsActions.OnClick)
             ui.waitUntil(10000) { ui.onAllNodesWithText("Continue with Google").fetchSemanticsNodes().isNotEmpty() }
-            ui.onNodeWithText("Linked VMs").assertIsDisplayed()
+            ui.onNodeWithText("RDPMonitor").assertIsDisplayed()
             ui.onNodeWithContentDescription("Go back").performClick()
             ui.onNodeWithText("Linked VMs").assertExists()
             ui.runOnIdle {
