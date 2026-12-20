@@ -149,7 +149,8 @@ internal fun directReading(row: JSONObject, previous: Snapshot?): AppState {
     }
     val snapshot = Snapshot("Windows VM", cpu, ram, null, null, null, null, null,
         disks.keys().asSequence().map { DiskRow(it, disks.getDouble(it), null) }.toList(),
-        emptyList(), history, now * 1000L)
+        emptyList(), history, now * 1000L,
+        liveHistory = history.filter { it.secondsAgo <= 60 })
     return AppState(snapshot = snapshot, connected = true, readingsAt = System.currentTimeMillis(),
         documents = mapOf("/api/sysinfo" to buildJsonObject { put("uptime_s", row.getLong("uptime")) }))
 }

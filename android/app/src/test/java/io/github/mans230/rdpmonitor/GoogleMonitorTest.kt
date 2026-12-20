@@ -42,6 +42,18 @@ class GoogleMonitorTest {
     }
 
     @Test fun directPhone() = direct(390)
+    @Test fun directReadingsPopulateTheLiveMinuteWithoutLosingOlderSamples() {
+        val packet = org.json.JSONObject("""{"cpu":14.1,"ram":42.0,"disks":{"C":60.0},"uptime":22222}""")
+        var prior: io.github.mans230.rdpmonitor.core.model.Snapshot? = null
+        for (t in 0..70 step 10) {
+            prior = io.github.mans230.rdpmonitor.ui.directReading(packet.put("ts", 1700000000 + t), prior).snapshot
+        }
+        val latest = requireNotNull(prior)
+        Assert.assertEquals(listOf(60,50,40,30,20,10,0), latest.liveHistory.map { it.secondsAgo })
+        Assert.assertEquals(70, latest.history.first().secondsAgo)
+        val repeated = io.github.mans230.rdpmonitor.ui.directReading(packet, latest).snapshot
+        Assert.assertEquals(latest.liveHistory, repeated?.liveHistory)
+    }
     @Test @Config(qualifiers = "w768dp-h1024dp-mdpi") fun directTablet() = direct(768)
     @Test fun liveAlertManifestDeclaresDataSync() {
         val activity = ui.activity
