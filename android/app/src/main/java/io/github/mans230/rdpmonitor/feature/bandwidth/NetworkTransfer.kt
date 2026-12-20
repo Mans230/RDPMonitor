@@ -181,7 +181,7 @@ internal fun transferStatus(
         readingsStale -> "Connection interrupted — reconnecting. Live rates are paused; the history below is the last measured data."
         !hasSnapshot -> "Waiting for the first server sample."
         telemetry == null && legacyRateAvailable ->
-            "This server reports only the current sample; trend and session totals are unavailable."
+            "Network: current rates only. Transfer history and session totals are unavailable."
         telemetry == null -> "This server does not report live transfer history."
         live != null && (sampleAgeSeconds == null || sampleAgeSeconds <= MaxLiveSampleAgeSeconds) -> null
         live != null -> "No new network sample for ${sampleAgeSeconds ?: 0} s. Live rate withheld."

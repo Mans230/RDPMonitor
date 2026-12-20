@@ -139,7 +139,9 @@ class GoogleMonitorTest {
     fun narrowActivityUsesFullWidthForEachField() {
         val event = Incident("run command BLOCKED", "sha256=1234567890abcdef", "12/20/26 1:36 AM · device time", true)
         ui.setContent { RdpTheme {
-            RecentActivity(listOf(event, Incident("backup now", "request=example", "11/27/26 1:56 AM · device time")))
+            androidx.compose.material3.Surface(color = androidx.compose.material3.MaterialTheme.colorScheme.background) {
+                RecentActivity(listOf(event, Incident("backup now", "request=example", "11/27/26 1:56 AM · device time")))
+            }
         } }
         val width = ui.onNodeWithTag("activity-events-list").fetchSemanticsNode().boundsInRoot.width
         val fields = listOf(event.title, event.detail, event.age).map {
