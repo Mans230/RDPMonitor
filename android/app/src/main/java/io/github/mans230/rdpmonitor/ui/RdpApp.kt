@@ -229,6 +229,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
                                         Feature.History -> ResourceHistory(snapshot, state.readingsStale || state.snapshotFromCache || (!state.connected && !state.demo))
                                         null -> when (state.destination) {
                                             Destination.Overview -> OverviewScreen(snapshot, state,
+                                                samplesPaused = samplesPaused,
                                                 onBandwidth = { model.destination(Destination.Bandwidth) },
                                                 onProtection = { open(Feature.Protection) }, onBackups = { open(Feature.Backups) }, onHistory = { open(Feature.History) })
                                             Destination.Bandwidth -> if (state.demo) BandwidthScreen(DemoData.traffic, snapshot, openFiles, demo = true,

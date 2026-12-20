@@ -23,7 +23,11 @@ object SnapshotDecoder {
         val row = item as? JsonObject ?: return@mapNotNull null
         val name = (row["app"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
         AppGroup(name, row.number("cpu")?.coerceAtLeast(0.0)?.div(cores), row.bytes("ram"), row.count("procs"),
-            row.rate("io_rps"), row.rate("io_wps"))
+            row.rate("io_rps"), row.rate("io_wps"), row["pids"]?.let { raw ->
+                (raw as? JsonArray)?.takeIf { it.size <= 50 }?.map {
+                    (it as? JsonPrimitive)?.takeUnless { id -> id.isString }?.intOrNull ?: -1
+                }.orEmpty()
+            })
     }?.distinctBy(AppGroup::name)
 
     /**

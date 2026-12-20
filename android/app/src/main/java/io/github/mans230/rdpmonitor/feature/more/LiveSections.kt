@@ -108,11 +108,14 @@ fun diskDocumentPaths() = listOf("/api/disk/processes")
             at?.let { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date((it * 1000).toLong())) + " · device time" } ?: "Time unavailable",
             detail.contains("failed", true) || detail.contains("blocked", true))
     }
-    state.snapshot?.let { ActivityScreen(it, events, if (state.administration && state.connected && !state.actionBusy) { process ->
+    val canEnd = state.administration && state.connected && !state.actionBusy && !state.readingsStale &&
+        !state.snapshotFromCache && !state.demo && state.snapshot?.stale == false
+    state.snapshot?.let { ActivityScreen(it, events, if (canEnd) { process ->
         val tool = Tool("Stop ${process.name}", "Terminate process ${process.pid} on ${state.selected?.name}. Unsaved data may be lost.", "kill")
         model.review(tool, buildJsonObject { put("action", "kill"); put("pids", JsonArray(listOf(JsonPrimitive(process.pid)))) })
-    } else null, processesOnly = processesOnly, onStopMany = if (state.administration && state.connected && !state.actionBusy) { processes ->
-        val tool = Tool("End selected processes", "Terminate only the reviewed PIDs on ${state.selected?.name}. Unsaved work may be lost. Server protection rules still apply.", "kill")
+    } else null, processesOnly = processesOnly, onStopMany = if (canEnd) { processes ->
+        val targets = processes.joinToString { "${it.name} (${it.pid})" }
+        val tool = Tool("End selected processes", "End $targets on ${state.selected?.name}? Unsaved work may be lost. Server protection rules still apply.", "kill")
         model.review(tool, buildJsonObject { put("action", "kill"); put("pids", JsonArray(processes.map { JsonPrimitive(it.pid) })) })
     } else null, eventsHeader = eventsHeader, loadAppHistory = model::applicationHistory,
         loadAppIcon = model::applicationIcon, demo = state.demo, focus = focus, onFocusConsumed = onFocusConsumed) }

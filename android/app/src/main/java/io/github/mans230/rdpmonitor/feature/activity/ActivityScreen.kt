@@ -34,22 +34,9 @@ import io.github.mans230.rdpmonitor.ui.theme.*
     Column(pageMotion(section, fade = false, ordinal = section), verticalArrangement = Arrangement.spacedBy(PageStackGap)) {
         if (section == 0) {
             eventsHeader()
-            CossPanel(Modifier.staggered(1), inset = 14.dp) {
-                Text("Recent activity", style = MaterialTheme.typography.titleMedium)
-                if (incidents.isEmpty()) Text("No recorded activity was returned for this server.", color = Muted)
-                Column(Modifier.fillMaxWidth().testTag("activity-events-list")) { incidents.forEachIndexed { i, incident ->
-                    if (i > 0) HorizontalDivider(color = Rule)
-                    Row(Modifier.fillMaxWidth().staggered(i, maxIndex = 7).padding(vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(incident.age, Modifier.widthIn(min = 42.dp), color = Muted, style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFont))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(incident.title, color = if (incident.needsAttention) Warning else Signal, style = MaterialTheme.typography.titleMedium)
-                            Text(incident.detail, color = Muted, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                } }
-            }
+            RecentActivity(incidents)
         } else if (section == 1) RunningApps(snapshot, loadHistory = loadAppHistory, loadIcon = loadAppIcon,
-            focus = target?.takeIf { it.kind == SearchKind.App })
+            focus = target?.takeIf { it.kind == SearchKind.App }, onEnd = onStopMany)
         else ProcessWorkspace(snapshot, onStop, onStopMany, focus = target?.takeIf { it.kind == SearchKind.Process })
     }
     focusedEvent?.let { event ->
@@ -63,5 +50,26 @@ import io.github.mans230.rdpmonitor.ui.theme.*
         }, confirmButton = {
             CossOutlinedButton(onClick = { focusedEvent = null }, modifier = Modifier.fillMaxWidth()) { Text("Done") }
         })
+    }
+}
+
+@Composable internal fun RecentActivity(incidents: List<Incident>) {
+    CossPanel(Modifier.staggered(1), inset = 14.dp) {
+        Text("Recent activity", style = MaterialTheme.typography.titleMedium)
+        if (incidents.isEmpty()) Text("No recorded activity was returned for this server.", color = Muted)
+        Column(Modifier.fillMaxWidth().testTag("activity-events-list")) {
+            incidents.forEachIndexed { i, event ->
+                if (i > 0) HorizontalDivider(color = Rule)
+                Column(Modifier.fillMaxWidth().staggered(i, maxIndex = 7).padding(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(event.title, Modifier.fillMaxWidth(), color = if (event.needsAttention) Warning else Signal,
+                        style = MaterialTheme.typography.titleMedium)
+                    if (event.detail.isNotBlank()) {
+                        Text(event.detail, Modifier.fillMaxWidth(), color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text(event.age, Modifier.fillMaxWidth(), color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
 }

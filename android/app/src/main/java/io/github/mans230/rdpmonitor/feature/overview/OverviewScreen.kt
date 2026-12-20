@@ -31,7 +31,7 @@ import kotlinx.serialization.json.*
 
 @Composable fun OverviewScreen(snapshot: Snapshot, state: AppState,
     onBandwidth: () -> Unit = {}, onProtection: () -> Unit = {}, onBackups: () -> Unit = {}, onHistory: () -> Unit = {},
-    monitoringOnly: Boolean = false) {
+    monitoringOnly: Boolean = false, samplesPaused: Boolean = false) {
     fun document(path: String) = if (state.demo) DemoDocuments.at(path) else state.documents[path]
     val backup = backupDetails(document("/api/backup"), document("/api/setup"))
     val uptime = ((document("/api/sysinfo") as? JsonObject)?.get("uptime_s") as? JsonPrimitive)?.doubleOrNull
@@ -116,14 +116,11 @@ import kotlinx.serialization.json.*
         Text("Session · IN ${transferBytes(it.downloadBytes)} · OUT ${transferBytes(it.uploadBytes)}",
             color = Muted, style = MaterialTheme.typography.bodySmall)
     }
-    LiquidCard(Modifier.staggered(4)) {
-        Text("CPU & memory", style = MaterialTheme.typography.titleMedium)
-        if (basic && snapshot.history.size < 2) Text("Waiting for the next reading to draw the trend.", color = Muted)
-        else if (snapshot.history.isEmpty()) Text("No recorded readings in this window.", color = Muted)
-        else ResourceChart(snapshot.history.filter { it.secondsAgo <= 1_800 })
-        Text("CPU (orange) and memory (muted) \u00b7 30-minute history", color = Muted, style = MaterialTheme.typography.bodySmall)
-        CossTextButton(onClick = onHistory) { Text("Resource history") }
+    key(state.selected?.id, state.demo) {
+        UsagePanel(snapshot, state.demo, samplesPaused || snapshot.stale || state.readingsStale ||
+            !state.connected || state.snapshotFromCache || (monitoringOnly && now - snapshot.capturedAt > 15000L))
     }
+    CossTextButton(onClick = onHistory) { Text("Resource history") }
     CossPanel(Modifier.staggered(5), inset = 14.dp) {
         Text("System readings", style = MaterialTheme.typography.titleMedium)
         MetricRow("Memory", percent(snapshot.ram), if (basic) null else "${bytes(snapshot.ramUsed)} of ${bytes(snapshot.ramTotal)}")
@@ -184,6 +181,39 @@ internal val resourceHistoryWindows = listOf(30, 60, 300, 1_800, 86_400)
 internal fun resourceWindowIsLive(seconds: Int) = seconds <= 300
 
 internal fun resourceWindowLabel(seconds: Int) = if (seconds < 60) "$seconds s" else if (seconds < 3_600) "${seconds / 60} min" else "${seconds / 3_600} hr"
+
+@Composable internal fun UsagePanel(snapshot: Snapshot, demo: Boolean, paused: Boolean) {
+    var window by rememberSaveable { mutableIntStateOf(0) }
+    var metric by rememberSaveable { mutableIntStateOf(2) }
+    val live = window == 0
+    val seconds = when (window) { 0 -> 60; 1 -> 1800; else -> 86400 }
+    val source = if (live) snapshot.liveHistory else snapshot.history
+    val points = remember(source, seconds, metric) {
+        source.filter { it.secondsAgo in 0..seconds }
+            .map { if (metric == 1) it.copy(cpu = it.ram) else it }
+    }
+    LiquidCard(Modifier.staggered(4), inset = 14.dp) {
+        CossSegments(listOf("Live", "30 min", "24 hours"), window, { window = it }, Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            if (metric != 1) Text("— CPU", color = Accent)
+            if (metric != 0) Text("— Memory", color = if (metric == 2) Muted else Accent)
+        }
+        if (points.none { it.cpu != null || (metric == 2 && it.ram != null) }) {
+            Text(if (live) "No live readings in the last minute." else "No recorded readings in this window.", color = Muted)
+        } else {
+            ResourceChart(points, cpuOnly = metric != 2, seriesName = if (metric == 1) "Memory" else "CPU",
+                timeRangeSeconds = seconds, liveSampleAt = snapshot.capturedAt.takeIf { live && !paused && !demo },
+                endLabel = when { demo -> "Sample"; paused -> "Last update"; else -> "Now" })
+        }
+        CossSegments(listOf("CPU", "RAM", "Compare"), metric, { metric = it }, Modifier.fillMaxWidth())
+        Text(when {
+            demo -> "Preview · sample data"
+            paused -> "Updates paused"
+            live -> "Last 60 seconds"
+            else -> "One-minute server samples"
+        }, color = Muted, style = MaterialTheme.typography.bodySmall)
+    }
+}
 
 @Composable fun ResourceHistory(snapshot: Snapshot, readingsStale: Boolean = false, receivedAt: Long = 0L) {
     var window by rememberSaveable { mutableIntStateOf(3) }

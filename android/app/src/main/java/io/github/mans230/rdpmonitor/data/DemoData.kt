@@ -25,6 +25,8 @@ object DemoData {
         history = List(31) { i -> ResourcePoint((30 - i) * 60,
             listOf(5.0, 7.0, 4.0, 12.0, 9.0, 6.0, 15.0, 8.5)[i % 8],
             if (i == 12 || i == 13) null else 46.0 + (i % 6)) }, capturedAt = now,
+        liveHistory = List(31) { i -> ResourcePoint((30 - i) * 2,
+            listOf(8.5, 14.0, 7.0, 36.0, 23.0, 10.0)[i % 6], 49.0 + (i % 5)) },
         cores = 8, processCount = 3,
         apps = listOf(AppGroup("pythonw.exe", 2.3, 87L * 1_048_576, 1, 1200.0, 340.0),
             AppGroup("svchost.exe", 1.1, 123L * 1_048_576, 1, 0.0, 0.0),

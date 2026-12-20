@@ -3,6 +3,8 @@ package io.github.mans230.rdpmonitor
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import io.github.mans230.rdpmonitor.feature.activity.RecentActivity
+import io.github.mans230.rdpmonitor.core.model.Incident
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -86,7 +88,10 @@ class GoogleMonitorTest {
     @Test @Config(qualifiers = "w768dp-h1024dp-mdpi") fun fleetTablet() = fleetJourney(768)
 
     private fun journey(width: Int) {
-        val state = decodeOverview(sample, 1001000).copy(readingsAt = System.currentTimeMillis())
+        val decoded = decodeOverview(sample, 1001000)
+        val now = System.currentTimeMillis()
+        val state = decoded.copy(readingsAt = now, snapshot = requireNotNull(decoded.snapshot).copy(
+            capturedAt = now, liveHistory = io.github.mans230.rdpmonitor.data.DemoData.snapshot().liveHistory))
         var signedIn by mutableStateOf(false)
         var selected by mutableStateOf(false)
         var page by mutableIntStateOf(0)
@@ -112,6 +117,8 @@ class GoogleMonitorTest {
         ui.onNodeWithText("Server connections").assertDoesNotExist()
         ui.onNodeWithText("Protection").assertDoesNotExist()
         capture("$width-google-overview")
+        ui.onNodeWithText("Compare").performScrollTo()
+        capture("$width-google-live")
         ui.onNodeWithText("Resource history").performScrollTo().performClick()
         ui.onNodeWithText("Compare").assertIsDisplayed()
         ui.onNodeWithContentDescription("Go back").performClick()
@@ -128,6 +135,22 @@ class GoogleMonitorTest {
     }
 
     @Test fun phone() = journey(390)
+    @Test @Config(qualifiers = "w320dp-h740dp-mdpi")
+    fun narrowActivityUsesFullWidthForEachField() {
+        val event = Incident("run command BLOCKED", "sha256=1234567890abcdef", "12/20/26 1:36 AM · device time", true)
+        ui.setContent { RdpTheme {
+            androidx.compose.material3.Surface(color = androidx.compose.material3.MaterialTheme.colorScheme.background) {
+                RecentActivity(listOf(event, Incident("backup now", "request=example", "11/27/26 1:56 AM · device time")))
+            }
+        } }
+        val width = ui.onNodeWithTag("activity-events-list").fetchSemanticsNode().boundsInRoot.width
+        val fields = listOf(event.title, event.detail, event.age).map {
+            ui.onNodeWithText(it).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        }
+        Assert.assertTrue(width > 0 && fields.all { it.width >= width - 1f })
+        Assert.assertTrue(fields.zipWithNext().all { (a, b) -> a.bottom <= b.top })
+        capture("320-activity-events")
+    }
     @Test fun switchingVmChangesEveryTabAndToolTarget() {
         val health = decodeGoogleHealth(healthFixture())
         val ids = listOf("local", remoteVm)

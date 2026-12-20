@@ -98,7 +98,8 @@ internal fun matchingProcesses(rows: List<ProcessRow>, query: String, high: Bool
                 MetricRow("Process ID", row.pid.toString()); MetricRow("CPU", percent(row.cpu)); MetricRow("Working memory", bytes(row.memoryBytes))
                 if (!stillReported) Text(if (inspectedFromSearch) "This process is outside the current top-40 sample; these readings come from the server-wide search. Refresh before reviewing a change."
                     else "This process is no longer in the current sample. Refresh before reviewing a change.")
-                CossOutlinedButton(onClick = { inspected = null; onStop?.invoke(row) }, enabled = row.pid > 4 && stillReported && onStop != null) { Text("Review stop PID ${row.pid}") }
+                CossOutlinedButton(onClick = { inspected = null; onStop?.invoke(row) },
+                    enabled = row.pid > 4 && stillReported && !snapshot.stale && onStop != null) { Text("End task") }
             }
         }, confirmButton = { CossOutlinedButton(onClick = { inspected = null; inspectedFromSearch = false }, modifier = Modifier.fillMaxWidth()) { Text("Done") } })
     }

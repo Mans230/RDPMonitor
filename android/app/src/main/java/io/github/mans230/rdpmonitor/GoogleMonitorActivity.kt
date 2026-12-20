@@ -29,6 +29,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.mans230.rdpmonitor.core.security.GoogleIdentity
 import io.github.mans230.rdpmonitor.core.storage.DeviceStore
+import io.github.mans230.rdpmonitor.core.model.ResourcePoint
+import io.github.mans230.rdpmonitor.core.model.Incident
+import io.github.mans230.rdpmonitor.feature.activity.RecentActivity
+import io.github.mans230.rdpmonitor.core.model.Snapshot
 import io.github.mans230.rdpmonitor.data.SnapshotDecoder
 import io.github.mans230.rdpmonitor.feature.overview.ResourceHistory
 import io.github.mans230.rdpmonitor.ui.components.*
@@ -410,6 +414,7 @@ private fun GoogleSignedIn(api: MonitorApi, store: DeviceStore, session: String,
         if (machine == null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var failures = 0
+            var historyAt = 0L
             while (isActive) {
                 try {
                     if (needsActivity) {
@@ -423,12 +428,17 @@ private fun GoogleSignedIn(api: MonitorApi, store: DeviceStore, session: String,
                         }
                         if (basicActivity) state = api.read(session, machine, "history")
                     } else {
-                        // Paint the small summary first. Fetch trends on the next tick
-                        // or immediately when History is selected.
-                        val requestView = if (overview && state != null && !saver) "history" else view
+                        // Keep two-second polls small. Reconcile with server history once a minute.
+                        val previous = state?.snapshot
+                        val requestView = if (overview && (previous == null || historyAt == 0L ||
+                            previous.capturedAt - historyAt >= 60000L)) "history" else view
                         val received = api.read(session, machine, requestView)
-                        state = received
-                        recent[requestView] = received
+                        val next = requireNotNull(received.snapshot)
+                        if (requestView == "history") historyAt = next.capturedAt
+                        val updated = if (overview && requestView == "summary" && previous != null)
+                            received.copy(snapshot = next.withOverviewSamples(previous)) else received
+                        state = updated
+                        recent[requestView] = updated
                     }
                     message = null
                     failures = 0
@@ -452,7 +462,7 @@ private fun GoogleSignedIn(api: MonitorApi, store: DeviceStore, session: String,
                     val problem = if (needsActivity) "Couldn’t refresh activity." else "No fresh reading."
                     message = "$problem Retrying in ${monitorDelay(failures, saver)} seconds."
                 }
-                delay(monitorDelay(failures, saver) * 1000L)
+                delay(if (overview && !saver && failures == 0) 2000L else monitorDelay(failures, saver) * 1000L)
             }
         }
     }
@@ -484,6 +494,21 @@ private fun GoogleSignedIn(api: MonitorApi, store: DeviceStore, session: String,
         if (switching) ServerSwitcher(directory, machine, directoryError, ::choose,
             add = { switching = false; adding = true }, dismiss = { switching = false })
     }
+}
+
+internal fun Snapshot.withOverviewSamples(previous: Snapshot): Snapshot {
+    val elapsed = capturedAt / 1000 - previous.capturedAt / 1000
+    if (elapsed !in 0L..60L || host != previous.host) return this
+    val delta = elapsed.toInt()
+    val live = buildList {
+        previous.liveHistory.forEach {
+            val age = it.secondsAgo + delta
+            if (age in 1..60) add(it.copy(secondsAgo = age))
+        }
+        if (delta > 10) add(ResourcePoint(1, null, null))
+        add(ResourcePoint(0, cpu, ram))
+    }
+    return copy(liveHistory = live, history = previous.history.map { it.copy(secondsAgo = it.secondsAgo + delta) })
 }
 
 internal fun JsonObject.serverTools(id: String): Set<String> {
@@ -607,10 +632,12 @@ internal fun VmDashboard(state: AppState?, message: String?, retry: () -> Unit,
                                 Text("${vm.contact.label} · ${vm.openCount} open incidents")
                                 activity.incidents.filter { it.resolved == null }.forEach { Notice(it.title, it.critical) }
                                 health?.let { DirectoryRow("Review incidents", onClick = it) }
-                                if (activity.events.isEmpty()) Text("No recorded events.")
-                                activity.events.forEach {
-                                    Section(it.title, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.at * 1000))) {}
-                                }
+                                RecentActivity(remember(activity.events) {
+                                    val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                                    activity.events.map {
+                                        Incident(it.title, "", format.format(java.util.Date(it.at * 1000)) + " · device time")
+                                    }
+                                })
                             } else if (basicActivity) {
                                 Text("Incident history is unavailable on this bridge.", color = Muted)
                                 if (sample != null) {
