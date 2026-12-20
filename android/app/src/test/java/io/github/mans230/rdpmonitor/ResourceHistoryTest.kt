@@ -5,6 +5,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.runtime.CompositionLocalProvider
+import io.github.mans230.rdpmonitor.ui.components.LocalMotionEnabled
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -74,20 +78,34 @@ class ResourceHistoryScreenTest {
 
     @Test fun chartSlidesOnNewSamplesAndSnapsAfterAnInterruption() {
         val timestamp = mutableStateOf(10_000L)
-        lateinit var shift: androidx.compose.runtime.State<Float>
-        ui.setContent { shift = rememberChartShiftSeconds(timestamp.value) }
+        val enabled = mutableStateOf(true)
+        ui.setContent {
+            CompositionLocalProvider(LocalMotionEnabled provides enabled.value) {
+                val shift = rememberChartShiftSeconds(timestamp.value)
+                androidx.compose.material3.Text(shift.value.toString(), Modifier.testTag("chart-shift"))
+            }
+        }
+        fun rendered() = ui.onNodeWithTag("chart-shift").fetchSemanticsNode()
+            .config[SemanticsProperties.Text].first().text.toFloat()
         ui.waitForIdle()
-        assertEquals(0f, shift.value, 0f)
+        assertEquals(0f, rendered(), 0f)
         ui.mainClock.autoAdvance = false
-        ui.runOnIdle { timestamp.value += 2_000L }
-        ui.mainClock.advanceTimeBy(100)
-        assertTrue(shift.value > 0f && shift.value < 2f)
-        ui.mainClock.advanceTimeBy(400)
-        assertEquals(0f, shift.value, 0f)
-        ui.runOnIdle { timestamp.value += 20_000L }
-        ui.mainClock.advanceTimeBy(100)
-        assertEquals(0f, shift.value, 0f)
-        ui.mainClock.autoAdvance = true
+        try {
+            ui.runOnIdle { timestamp.value += 2_000L }
+            ui.mainClock.advanceTimeByFrame()
+            val start = rendered()
+            ui.mainClock.advanceTimeBy(100)
+            val middle = rendered()
+            assertTrue("Start: $start, middle: $middle", middle > 0f && middle < 2f)
+            ui.mainClock.advanceTimeBy(400)
+            assertEquals(0f, rendered(), 0f)
+            ui.runOnIdle { timestamp.value += 20_000L }
+            ui.mainClock.advanceTimeBy(100)
+            assertEquals(0f, rendered(), 0f)
+            ui.runOnIdle { enabled.value = false; timestamp.value += 2_000L }
+            ui.mainClock.advanceTimeBy(100)
+            assertEquals(0f, rendered(), 0f)
+        } finally { ui.mainClock.autoAdvance = true }
     }
 
     @Test fun overviewFollowsNewSamplesAndKeepsRecordedHistorySeparate() {

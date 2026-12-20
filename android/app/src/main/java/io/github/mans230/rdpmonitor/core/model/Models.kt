@@ -54,7 +54,7 @@ data class ProcessRow(val pid: Int, val name: String, val cpu: Double?, val memo
  * [readBps] and [writeBps] are server-measured rates between samples; they are not cumulative totals.
  */
 data class AppGroup(val name: String, val cpu: Double?, val memoryBytes: Long?, val processCount: Int?,
-                    val readBps: Double?, val writeBps: Double?)
+                    val readBps: Double?, val writeBps: Double?, val pids: List<Int>? = null)
 /**
  * One mounted volume. [usedBytes] is the server's used value; [freeBytes] is not derived from it,
  * because reserved blocks and filesystem accounting can make the two differ.

@@ -65,7 +65,8 @@ internal fun processCountText(count: Int?): String = when {
 @Composable
 internal fun RunningApps(snapshot: Snapshot, modifier: Modifier = Modifier,
     loadHistory: (suspend (String) -> DataResult<List<AppHistoryPoint>>)? = null,
-    loadIcon: (suspend (String) -> String?)? = null, focus: SearchHit? = null) {
+    loadIcon: (suspend (String) -> String?)? = null, focus: SearchHit? = null,
+    onEnd: ((List<ProcessRow>) -> Unit)? = null) {
     val apps = snapshot.apps
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var focusedApp by remember { mutableStateOf<SearchHit?>(null) }
@@ -76,7 +77,9 @@ internal fun RunningApps(snapshot: Snapshot, modifier: Modifier = Modifier,
         val row = apps?.firstOrNull { it.name == name } ?: focusedApp?.takeIf { it.app == name }?.let {
             AppGroup(name, it.cpu, it.memoryBytes, null, null, null)
         }
-        AppReadingDialog(name, row, snapshot.ramTotal, snapshot.capturedAt, loadHistory) { selected = null }
+        val targets = appEndTargets(snapshot, name)
+        AppReadingDialog(name, row, snapshot.ramTotal, snapshot.capturedAt, loadHistory,
+            targets, onEnd) { selected = null }
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         when {
@@ -122,7 +125,7 @@ internal fun RunningApps(snapshot: Snapshot, modifier: Modifier = Modifier,
                 Column(Modifier.fillMaxWidth().testTag("running-apps-list")) {
                     rows.forEachIndexed { index, row ->
                         if (index > 0) HorizontalDivider(color = Rule)
-                        AppGroupRow(row, index, loadIcon) { open(row.name) }
+                        key(row.name) { AppGroupRow(row, loadIcon) { open(row.name) } }
                     }
                 }
             }
@@ -132,8 +135,8 @@ internal fun RunningApps(snapshot: Snapshot, modifier: Modifier = Modifier,
         color = Muted, style = MaterialTheme.typography.bodySmall)
 }
 
-@Composable private fun AppGroupRow(row: AppGroup, index: Int, loadIcon: (suspend (String) -> String?)?, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().staggered(index, maxIndex = 7).motionClickable(onClick = open).heightIn(min = 48.dp).padding(vertical = 10.dp).testTag("running-app-${row.name}"),
+@Composable private fun AppGroupRow(row: AppGroup, loadIcon: (suspend (String) -> String?)?, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().motionClickable(onClick = open).heightIn(min = 48.dp).padding(vertical = 10.dp).testTag("running-app-${row.name}"),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         ApplicationIcon(row.name, loadIcon)
         Column(Modifier.weight(1f),
@@ -180,8 +183,22 @@ private fun decodeIcon(encoded: String): ImageBitmap? {
     return BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
 }
 
+internal fun appEndTargets(snapshot: Snapshot, name: String): List<ProcessRow> {
+    if (snapshot.stale) return emptyList()
+    val group = snapshot.apps?.singleOrNull { it.name == name } ?: return emptyList()
+    val ids = group.pids ?: snapshot.processes.filter { it.name.equals(name, true) }.map { it.pid }
+    if (ids.size !in 1..50 || ids.size != group.processCount || ids.any { it <= 4 } ||
+        ids.distinct().size != ids.size) return emptyList()
+    return ids.map { id ->
+        val process = snapshot.processes.firstOrNull { it.pid == id }
+        if (process != null && !process.name.equals(name, true)) return emptyList()
+        process ?: ProcessRow(id, name, null, null)
+    }
+}
+
 @Composable private fun AppReadingDialog(name: String, app: AppGroup?, hostMemory: Long?, capturedAt: Long,
-    loadHistory: (suspend (String) -> DataResult<List<AppHistoryPoint>>)?, close: () -> Unit) {
+    loadHistory: (suspend (String) -> DataResult<List<AppHistoryPoint>>)?, targets: List<ProcessRow>,
+    onEnd: ((List<ProcessRow>) -> Unit)?, close: () -> Unit) {
     CossDialog(
         onDismissRequest = close,
         title = { Text(name) },
@@ -196,6 +213,7 @@ private fun decodeIcon(encoded: String): ImageBitmap? {
                     Text("Windows can count shared pages in more than one process's working set.",
                         color = Muted, style = MaterialTheme.typography.bodySmall)
                     Text(processCountText(app.processCount))
+                    if (onEnd != null && targets.isEmpty()) Text("No complete set of eligible process IDs. Check Processes.", color = Muted)
                     MetricRow("Disk read", diskRate(app.readBps))
                     MetricRow("Disk write", diskRate(app.writeBps))
                 }
@@ -205,7 +223,11 @@ private fun decodeIcon(encoded: String): ImageBitmap? {
                 }
             }
         },
-        confirmButton = { CossTextButton(onClick = close, modifier = Modifier.fillMaxWidth()) { Text("Done") } }
+        confirmButton = { CossTextButton(onClick = close, modifier = Modifier.fillMaxWidth()) { Text("Done") } },
+        dismissButton = if (onEnd == null) null else ({
+            CossOutlinedButton(onClick = { close(); onEnd(targets) }, enabled = targets.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()) { Text("End task") }
+        })
     )
 }
 

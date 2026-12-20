@@ -26,6 +26,24 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CossInteractionTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    @Test fun appReviewUsesOnlyCompleteCurrentGroups() {
+        val sample = DemoData.snapshot()
+        val group = sample.apps!!.first().copy(name = "worker.exe", processCount = 2, pids = listOf(70, 71))
+        val live = sample.copy(apps = listOf(group), processes = emptyList())
+        assertTrue(appEndTargets(live.copy(stale = true), group.name).isEmpty())
+        for (ids in listOf(listOf(70), listOf(4, 70), listOf(70, 70))) {
+            assertTrue(appEndTargets(live.copy(apps = listOf(group.copy(pids = ids))), group.name).isEmpty())
+        }
+        var reviewed = emptyList<ProcessRow>()
+        ui.setContent { RdpTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
+            RunningApps(live, onEnd = { reviewed = it })
+        } } }
+        ui.onNodeWithText("Memory").performClick().assertIsSelected()
+        ui.onNodeWithText("CPU").performClick().assertIsSelected()
+        ui.onNodeWithTag("running-app-worker.exe").performScrollTo().performClick()
+        ui.onNodeWithText("End task").performClick()
+        ui.runOnIdle { assertEquals(group.pids, reviewed.map { it.pid }) }
+    }
     @Test fun longProcessListScrollsInsideABoundedViewportAndKeepsReviewNearby() {
         val rows = (10..110).map { ProcessRow(it, "worker-$it.exe", 1.0, 1048576) }
         var reviewed = emptyList<ProcessRow>()

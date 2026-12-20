@@ -36,7 +36,7 @@ import io.github.mans230.rdpmonitor.ui.theme.*
             eventsHeader()
             RecentActivity(incidents)
         } else if (section == 1) RunningApps(snapshot, loadHistory = loadAppHistory, loadIcon = loadAppIcon,
-            focus = target?.takeIf { it.kind == SearchKind.App })
+            focus = target?.takeIf { it.kind == SearchKind.App }, onEnd = onStopMany)
         else ProcessWorkspace(snapshot, onStop, onStopMany, focus = target?.takeIf { it.kind == SearchKind.Process })
     }
     focusedEvent?.let { event ->

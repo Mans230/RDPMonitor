@@ -7,7 +7,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.*
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
@@ -172,9 +172,12 @@ import kotlinx.coroutines.launch
     Row(modifier.background(Tray, RoundedCornerShape(LiquidRadius.Pill)).padding(4.dp)) {
         labels.forEachIndexed { index, label ->
             val interaction = remember { MutableInteractionSource() }
-            val fill by animateColorAsState(if (selected == index) Signal else Tray, if (LocalMotionEnabled.current) androidx.compose.animation.core.tween(160) else androidx.compose.animation.core.snap(), label = "Segment selection")
-            Surface(Modifier.weight(1f).pressMotion(interaction, enabled).selectable(selected == index, enabled = enabled, interactionSource = interaction, indication = androidx.compose.foundation.LocalIndication.current, role = Role.Tab, onClick = { onSelect(index) }).heightIn(min = 48.dp),
-                shape = RoundedCornerShape(LiquidRadius.Pill), color = fill) {
+            val focused by interaction.collectIsFocusedAsState()
+            Surface(Modifier.weight(1f).selectable(selected == index, enabled = enabled,
+                interactionSource = interaction, indication = null, role = Role.Tab,
+                onClick = { onSelect(index) }).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(LiquidRadius.Pill), color = if (selected == index) Signal else Tray,
+                border = if (focused) BorderStroke(2.dp, Accent) else null) {
                 Box(Modifier.padding(horizontal = 8.dp, vertical = 12.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
                     Text(label, color = if (selected == index) Ground else Muted, style = MaterialTheme.typography.labelLarge)
                 }
