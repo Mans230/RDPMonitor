@@ -30,6 +30,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.github.mans230.rdpmonitor.core.security.GoogleIdentity
 import io.github.mans230.rdpmonitor.core.storage.DeviceStore
 import io.github.mans230.rdpmonitor.core.model.ResourcePoint
+import io.github.mans230.rdpmonitor.core.model.Incident
+import io.github.mans230.rdpmonitor.feature.activity.RecentActivity
 import io.github.mans230.rdpmonitor.core.model.Snapshot
 import io.github.mans230.rdpmonitor.data.SnapshotDecoder
 import io.github.mans230.rdpmonitor.feature.overview.ResourceHistory
@@ -630,10 +632,12 @@ internal fun VmDashboard(state: AppState?, message: String?, retry: () -> Unit,
                                 Text("${vm.contact.label} · ${vm.openCount} open incidents")
                                 activity.incidents.filter { it.resolved == null }.forEach { Notice(it.title, it.critical) }
                                 health?.let { DirectoryRow("Review incidents", onClick = it) }
-                                if (activity.events.isEmpty()) Text("No recorded events.")
-                                activity.events.forEach {
-                                    Section(it.title, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.at * 1000))) {}
-                                }
+                                RecentActivity(remember(activity.events) {
+                                    val format = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+                                    activity.events.map {
+                                        Incident(it.title, "", format.format(java.util.Date(it.at * 1000)) + " · device time")
+                                    }
+                                })
                             } else if (basicActivity) {
                                 Text("Incident history is unavailable on this bridge.", color = Muted)
                                 if (sample != null) {
