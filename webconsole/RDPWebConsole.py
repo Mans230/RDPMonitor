@@ -100,10 +100,47 @@ def load_json(path, default):
         with open(path, "r", encoding="utf-8") as f: return json.load(f)
     except Exception: return default
 
+class MinuteHistory:
+    """Encode each immutable minute once. Keep the existing JSON array on disk."""
+    def __init__(self, rows=()):
+        self._rows = collections.deque()
+        self._lock = threading.Lock()
+        for row in rows if isinstance(rows, (list, tuple)) else ():
+            if isinstance(row, dict) and isinstance(row.get("t"), (int, float)):
+                self.append(row)
+
+    def append(self, row):
+        stamp = row["t"]
+        encoded = json.dumps(row, separators=(",", ":")).encode("ascii")
+        with self._lock:
+            self._rows.append((stamp, encoded))
+            while self._rows[0][0] < stamp - 3 * 86400:
+                self._rows.popleft()
+
+    def tail(self, count):
+        with self._lock:
+            rows = list(self._rows)[-count:] if count else []
+        return json.loads(b"[" + b",".join(data for _, data in rows) + b"]")
+
+    def write(self, stream):
+        with self._lock:
+            rows = list(self._rows)
+        stream.write("[")
+        for i, (_, data) in enumerate(rows):
+            if i:
+                stream.write(",")
+            stream.write(data.decode("ascii"))
+        stream.write("]")
+
+
 def atomic_write(path, data):
     tmp = path + ".tmp." + secrets.token_hex(4)
     try:
-        with open(tmp, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False)
+        with open(tmp, "w", encoding="utf-8") as f:
+            if isinstance(data, MinuteHistory):
+                data.write(f)
+            else:
+                json.dump(data, f, ensure_ascii=False)
         os.replace(tmp, path)
     except Exception:
         try: os.unlink(tmp)
@@ -1006,7 +1043,18 @@ def disk_process_working_dirs():
 # ---------------------------------------------------------------- live sampler
 _lock = threading.Lock()
 LIVE = {}
-HIST = [] if _NO_INIT else load_json(HIST_FILE, [])
+HIST = MinuteHistory([] if _NO_INIT else load_json(HIST_FILE, []))
+_last_stats_read = float("-inf")
+
+
+def _rdp_sample(key, reader, interval):
+    now = time.monotonic()
+    cached = _prev.get(key)
+    if cached is None or now - cached[0] >= interval:
+        cached = (now, reader())
+        _prev[key] = cached
+    return cached[1]
+
 _prev = {"t": None, "net_t": None, "net": {}, "disk": {}, "cpu_times": None}
 proc_cpu_prev = {}
 LAST_ERR = None
@@ -1172,8 +1220,8 @@ def sample_once():
                 "nics": nics, "apps": app_list[:MAX_APPS],
                 "procs": sorted(procs_rows, key=lambda x: -x["cpu"])[:40],
                 "proc_count": sum(a["procs"] for a in apps.values()),
-                "sessions": rdp_sessions() if (int(now) % 10) < 2 or not LIVE.get("sessions") else LIVE.get("sessions"),
-                "rdp_ips": get_rdp_ips() if (int(now) % 30) < 2 or not LIVE.get("rdp_ips") else LIVE.get("rdp_ips")}
+                "sessions": _rdp_sample("sessions", rdp_sessions, 10),
+                "rdp_ips": _rdp_sample("rdp_ips", get_rdp_ips, 30)}
         with _lock:
             if LIVE_RESOURCES and now <= LIVE_RESOURCES[-1]["t"]:
                 LIVE_RESOURCES.clear()
@@ -1230,8 +1278,6 @@ def per_minute_job():
             HIST.append({"t": time.time(), "c": s["cpu"]["pct"], "r": s["ram"]["pct"],
                          "steal": s["cpu"].get("steal"), "up": s["up_bps"], "down": s["down_bps"],
                          "dr": s["disk_r_bps"], "dw": s["disk_w_bps"], "nics": s.get("nic_rate", {})})
-            cutoff = time.time() - 3 * 86400
-            while HIST and HIST[0].get("t", 0) < cutoff: HIST.pop(0)
             atomic_write(HIST_FILE, HIST)
         except Exception: pass
 
@@ -2808,6 +2854,9 @@ class Handler(BaseHTTPRequestHandler):
         mobile_paths = MANAGE_PATHS if active_session.get('mobile_scope') == 'administration' else READ_PATHS
         if active_session.get('mobile') and u.path not in mobile_paths:
             return self._json(403, {'error': 'This app session has monitoring access only.'})
+        if u.path == "/api/stats":
+            global _last_stats_read
+            _last_stats_read = time.monotonic()
         if u.path == "/api/stats" and (parse_qs(u.query).get("view") or [""])[0] == "alert-status":
             try:
                 with _lock:
@@ -2878,7 +2927,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json(503, {"error": "Could not read network connections. Retry; elevated access may be required."})
         if u.path == "/api/history":
-            return self._json(200, {"points": HIST[-1500:], "rdpmon": rdpm_history()[-1500:]})
+            return self._json(200, {"points": HIST.tail(1500), "rdpmon": rdpm_history()[-1500:]})
         if u.path == "/api/security":
             cfg = {k: v for k, v in rdpm_config().items()
                    if not any(x in k.lower() for x in ("token", "secret", "password",
@@ -3418,7 +3467,9 @@ def main():
         psutil.cpu_percent(interval=None); psutil.cpu_percent(interval=None, percpu=True)
         time.sleep(0.5)
         while True:
-            sample_once(); time.sleep(2)
+            sample_once()
+            # Stay within the app history measurement window even when idle.
+            time.sleep(2 if time.monotonic() - _last_stats_read < 30 else 6)
     threading.Thread(target=sampler, daemon=True).start()
     try:
         cert, key = remote_security_config()
