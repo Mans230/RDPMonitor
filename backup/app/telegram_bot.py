@@ -27,7 +27,6 @@ Bot commands:
 
 import os
 import time
-import asyncio
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -129,6 +128,7 @@ class TelegramManager:
         loop, thread = self.loop, self.thread
         try:
             if loop and self.client:
+                import asyncio
                 asyncio.run_coroutine_threadsafe(self._stop_client(), loop).result(timeout)
         except Exception as e:
             log(f"Telegram client stop failed: {e}", "WARN")
@@ -171,6 +171,7 @@ class TelegramManager:
             log(tr("core.tg.no_pyrogram"), "ERROR")
             return False
         self._running = True
+        import asyncio
         self._stop_event = asyncio.Event()
         self.thread = threading.Thread(target=self._thread_main, daemon=True)
         self.thread.start()
@@ -179,6 +180,7 @@ class TelegramManager:
     def _thread_main(self):
         # Automatic restart loop — If the bot crashes for any reason, it will start working on its own
         while self._running:
+            import asyncio
             self.loop = asyncio.new_event_loop()
             asyncio.set_event_loop(self.loop)
             try:
@@ -340,6 +342,7 @@ class TelegramManager:
         if self._stop_event is not None:
             await self._stop_event.wait()
         else:
+            import asyncio
             await asyncio.Event().wait()
 
     # ---------- Transmission (Called from any thread) ----------
@@ -349,6 +352,7 @@ class TelegramManager:
             coro.close()
             return None
         try:
+            import asyncio
             fut = asyncio.run_coroutine_threadsafe(coro, loop)
         except RuntimeError:
             coro.close()
@@ -455,6 +459,7 @@ class TelegramManager:
         return self._submit(self.send_file_async(path, target=target, delivery=delivery))
 
     async def send_file_async(self, path, target=None, delivery=None):
+        import asyncio
         import backup_engine
         target = target if target is not None else self._delivery_target()
         if target is None:

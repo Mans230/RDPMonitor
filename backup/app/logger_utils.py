@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Simple local login — Daily log file on the VPS."""
 
+from collections import deque
 import os
 import datetime
 import threading
@@ -40,7 +41,6 @@ def read_recent_logs(lines=50):
         return tr("core.log.none_yet")
     try:
         with open(path, "r", encoding="utf-8") as f:
-            content = f.readlines()
-        return "".join(content[-lines:])
+            return "".join(deque(f, maxlen=lines))
     except Exception as e:
         return tr("core.log.read_failed", err=e)

@@ -24,7 +24,7 @@ REPO = "Mans230/RDPMonitor"
 API = "https://api.github.com/repos/" + REPO
 ASSET = "rdpmonitor-update.zip"
 MAX_ZIP = 20 * 1024 * 1024
-REQUIRED = {"rdp_monitor.py", "rdp_suite.py", "suite_update.py", "bandwidth.py", "requirements.lock.txt",
+REQUIRED = {"rdp_monitor.py", "chart_worker.py", "rdp_suite.py", "suite_update.py", "bandwidth.py", "requirements.lock.txt",
             "webconsole/RDPWebConsole.py", "webconsole/webconsole_ui.html",
             "private_panel.py", "webconsole/private_cli.py", "webconsole/passkey_auth.py",
             "webconsole/passkeys.js", "webconsole/proxy_security.py", "requirements-passkey.txt",
