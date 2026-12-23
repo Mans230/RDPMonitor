@@ -13,7 +13,7 @@ Commands: install | install-remote | uninstall | url | token | rotate-token | (d
 Env: RDPWC_PORT (8399), RDPWC_BIND, RDPWC_TOKEN, RDPWC_RDPDIR (C:\\RDPMonitor)
 """
 import os, sys, json, time, socket, threading, subprocess, re
-import collections, webbrowser, tempfile, base64, secrets, ssl, hmac, ipaddress, shlex, ctypes, hashlib, contextlib
+import collections, webbrowser, tempfile, base64, secrets, ssl, hmac, ipaddress, shlex, ctypes, hashlib
 from sqlite3 import Error as SQLiteError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -100,10 +100,47 @@ def load_json(path, default):
         with open(path, "r", encoding="utf-8") as f: return json.load(f)
     except Exception: return default
 
+class MinuteHistory:
+    """Encode each immutable minute once. Keep the existing JSON array on disk."""
+    def __init__(self, rows=()):
+        self._rows = collections.deque()
+        self._lock = threading.Lock()
+        for row in rows if isinstance(rows, (list, tuple)) else ():
+            if isinstance(row, dict) and isinstance(row.get("t"), (int, float)):
+                self.append(row)
+
+    def append(self, row):
+        stamp = row["t"]
+        encoded = json.dumps(row, separators=(",", ":")).encode("ascii")
+        with self._lock:
+            self._rows.append((stamp, encoded))
+            while self._rows[0][0] < stamp - 3 * 86400:
+                self._rows.popleft()
+
+    def tail(self, count):
+        with self._lock:
+            rows = list(self._rows)[-count:] if count else []
+        return json.loads(b"[" + b",".join(data for _, data in rows) + b"]")
+
+    def write(self, stream):
+        with self._lock:
+            rows = list(self._rows)
+        stream.write("[")
+        for i, (_, data) in enumerate(rows):
+            if i:
+                stream.write(",")
+            stream.write(data.decode("ascii"))
+        stream.write("]")
+
+
 def atomic_write(path, data):
     tmp = path + ".tmp." + secrets.token_hex(4)
     try:
-        with open(tmp, "w", encoding="utf-8") as f: json.dump(data, f, ensure_ascii=False)
+        with open(tmp, "w", encoding="utf-8") as f:
+            if isinstance(data, MinuteHistory):
+                data.write(f)
+            else:
+                json.dump(data, f, ensure_ascii=False)
         os.replace(tmp, path)
     except Exception:
         try: os.unlink(tmp)
@@ -605,39 +642,6 @@ def alert_status_projection(snapshot):
             "muted": bool(muted_until > now)}
 
 
-@contextlib.contextmanager
-def blocked_file_guard():
-    """Cross-process mutex shared with the patched RDPMonitor core."""
-    handle = None
-    acquired = False
-    try:
-        if IS_WIN:
-            name = "Global\\RDPMonitorBlocked_" + hashlib.sha256(
-                os.path.abspath(RDPDIR).lower().encode()).hexdigest()[:20]
-            k = ctypes.windll.kernel32
-            k.CreateMutexW.restype = ctypes.c_void_p
-            k.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-            k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-            k.WaitForSingleObject.restype = ctypes.c_ulong
-            k.ReleaseMutex.argtypes = [ctypes.c_void_p]
-            k.CloseHandle.argtypes = [ctypes.c_void_p]
-            handle = k.CreateMutexW(None, False, name)
-            if not handle:
-                raise TimeoutError("blocked.json lock creation failed")
-            wait = k.WaitForSingleObject(handle, 15000)
-            # WAIT_OBJECT_0 (0) and WAIT_ABANDONED (0x80) both mean we own the
-            # mutex now; a previous holder that crashed must not lock us out.
-            if wait not in (0, 0x80):
-                raise TimeoutError("blocked.json lock timeout")
-            acquired = True
-        yield
-    finally:
-        if handle:
-            if acquired:
-                ctypes.windll.kernel32.ReleaseMutex(handle)
-            ctypes.windll.kernel32.CloseHandle(handle)
-
-
 def valid_ip(value):
     try:
         return str(ipaddress.ip_address(str(value).strip()))
@@ -1006,7 +1010,18 @@ def disk_process_working_dirs():
 # ---------------------------------------------------------------- live sampler
 _lock = threading.Lock()
 LIVE = {}
-HIST = [] if _NO_INIT else load_json(HIST_FILE, [])
+HIST = MinuteHistory([] if _NO_INIT else load_json(HIST_FILE, []))
+_last_stats_read = float("-inf")
+
+
+def _rdp_sample(key, reader, interval):
+    now = time.monotonic()
+    cached = _prev.get(key)
+    if cached is None or now - cached[0] >= interval:
+        cached = (now, reader())
+        _prev[key] = cached
+    return cached[1]
+
 _prev = {"t": None, "net_t": None, "net": {}, "disk": {}, "cpu_times": None}
 proc_cpu_prev = {}
 LAST_ERR = None
@@ -1063,8 +1078,9 @@ def sample_once():
         apps = collections.defaultdict(lambda: {"cpu": 0.0, "ram": 0, "io_r": 0, "io_w": 0, "procs": 0, "pids": []})
         incomplete_apps = set()
         procs_rows = []
-        for p in psutil.process_iter(["pid", "name", "username", "memory_info", "cpu_times",
-                                      "io_counters", "create_time", "status"]):
+        next_cpu = {}
+        for p in psutil.process_iter(["pid", "name", "memory_info", "cpu_times",
+                                      "io_counters", "create_time"]):
             try:
                 info = p.info; name = info.get("name") or "?"
                 group = name.lower()
@@ -1079,7 +1095,7 @@ def sample_once():
                         cpu_now = max(0.0, (cur - prevt[0]) / (now - prevt[1]) * 100.0)
                         cpu_measured = (created is not None and created == prevt[2]
                                         and now - prevt[1] <= MAX_SAMPLE_AGE and cur >= prevt[0])
-                    proc_cpu_prev[p.pid] = (cur, now, created)
+                    next_cpu[p.pid] = (cur, now, created)
                 working_set = getattr(mi, "rss", None)
                 if not cpu_measured or working_set is None:
                     incomplete_apps.add(group)
@@ -1090,14 +1106,23 @@ def sample_once():
                 a["cpu"] += cpu_now; a["ram"] += rss; a["io_r"] += ior; a["io_w"] += iow; a["procs"] += 1
                 if len(a["pids"]) < 60: a["pids"].append(p.pid)
                 if len(procs_rows) < 400:
-                    procs_rows.append({"pid": p.pid, "name": name, "user": info.get("username") or "",
-                                       "cpu": round(cpu_now, 1), "rss": rss, "status": info.get("status") or ""})
+                    procs_rows.append((round(cpu_now, 1), p, name, rss))
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
-        if len(proc_cpu_prev) > 1200:
-            alive = set(x.pid for x in psutil.process_iter(["pid"]))
-            for pid in list(proc_cpu_prev):
-                if pid not in alive: del proc_cpu_prev[pid]
+        proc_cpu_prev.clear()
+        proc_cpu_prev.update(next_cpu)
+        # Resolve account names and status only for rows returned to clients.
+        visible = []
+        for cpu, proc, name, rss in sorted(procs_rows, key=lambda row: -row[0])[:40]:
+            row = {"pid": proc.pid, "name": name, "cpu": cpu, "rss": rss,
+                   "user": "", "status": ""}
+            for key, attr in (("user", "username"), ("status", "status")):
+                try:
+                    reader = getattr(proc, attr, None)
+                    row[key] = (reader() if reader else proc.info.get(attr)) or ""
+                except psutil.Error:
+                    pass
+            visible.append(row)
         prev_apps = LIVE.get("apps") or []
         prev_by = {a["app"]: a for a in prev_apps}
         dt = now - LIVE.get("ts", now - 2) if LIVE.get("ts") else 2.0
@@ -1155,12 +1180,13 @@ def sample_once():
             disk_io.update(status="counter_reset" if reset else "warming_up",
                            detail=("Disk counters reset; measuring again." if reset
                                    else "Waiting for a second disk counter reading."))
+        cpu_stats = psutil.cpu_stats()
         snap = {"ts": now, "hostname": socket.gethostname(),
                 "cpu": {"pct": cpu_pct, "per_core": per_core, "cores": psutil.cpu_count(),
                         "physical": psutil.cpu_count(logical=False), "freq": getattr(freq, "current", None),
                         "freq_max": getattr(freq, "max", None),
                         "steal": round(steal, 1) if steal is not None else None,
-                        "ctx": psutil.cpu_stats().ctx_switches, "irq": psutil.cpu_stats().interrupts},
+                        "ctx": cpu_stats.ctx_switches, "irq": cpu_stats.interrupts},
                 "ram": {"total": vm.total, "used": vm.used, "avail": vm.available, "pct": vm.percent,
                         "swap_total": sm.total, "swap_used": sm.used, "swap_pct": sm.percent},
                 "disks": disks, "disk_rate": disk_rate, "disk_io": disk_io, "nic_rate": net_rate,
@@ -1170,10 +1196,10 @@ def sample_once():
                 "disk_r_bps": sum(v["r"] for v in disk_rate.values()),
                 "disk_w_bps": sum(v["w"] for v in disk_rate.values()),
                 "nics": nics, "apps": app_list[:MAX_APPS],
-                "procs": sorted(procs_rows, key=lambda x: -x["cpu"])[:40],
+                "procs": visible,
                 "proc_count": sum(a["procs"] for a in apps.values()),
-                "sessions": rdp_sessions() if (int(now) % 10) < 2 or not LIVE.get("sessions") else LIVE.get("sessions"),
-                "rdp_ips": get_rdp_ips() if (int(now) % 30) < 2 or not LIVE.get("rdp_ips") else LIVE.get("rdp_ips")}
+                "sessions": _rdp_sample("sessions", rdp_sessions, 10),
+                "rdp_ips": _rdp_sample("rdp_ips", get_rdp_ips, 30)}
         with _lock:
             if LIVE_RESOURCES and now <= LIVE_RESOURCES[-1]["t"]:
                 LIVE_RESOURCES.clear()
@@ -1230,8 +1256,6 @@ def per_minute_job():
             HIST.append({"t": time.time(), "c": s["cpu"]["pct"], "r": s["ram"]["pct"],
                          "steal": s["cpu"].get("steal"), "up": s["up_bps"], "down": s["down_bps"],
                          "dr": s["disk_r_bps"], "dw": s["disk_w_bps"], "nics": s.get("nic_rate", {})})
-            cutoff = time.time() - 3 * 86400
-            while HIST and HIST[0].get("t", 0) < cutoff: HIST.pop(0)
             atomic_write(HIST_FILE, HIST)
         except Exception: pass
 
@@ -2808,6 +2832,9 @@ class Handler(BaseHTTPRequestHandler):
         mobile_paths = MANAGE_PATHS if active_session.get('mobile_scope') == 'administration' else READ_PATHS
         if active_session.get('mobile') and u.path not in mobile_paths:
             return self._json(403, {'error': 'This app session has monitoring access only.'})
+        if u.path == "/api/stats":
+            global _last_stats_read
+            _last_stats_read = time.monotonic()
         if u.path == "/api/stats" and (parse_qs(u.query).get("view") or [""])[0] == "alert-status":
             try:
                 with _lock:
@@ -2878,7 +2905,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self._json(503, {"error": "Could not read network connections. Retry; elevated access may be required."})
         if u.path == "/api/history":
-            return self._json(200, {"points": HIST[-1500:], "rdpmon": rdpm_history()[-1500:]})
+            return self._json(200, {"points": HIST.tail(1500), "rdpmon": rdpm_history()[-1500:]})
         if u.path == "/api/security":
             cfg = {k: v for k, v in rdpm_config().items()
                    if not any(x in k.lower() for x in ("token", "secret", "password",
@@ -3418,7 +3445,9 @@ def main():
         psutil.cpu_percent(interval=None); psutil.cpu_percent(interval=None, percpu=True)
         time.sleep(0.5)
         while True:
-            sample_once(); time.sleep(2)
+            sample_once()
+            # Stay within the app history measurement window even when idle.
+            time.sleep(2 if time.monotonic() - _last_stats_read < 30 else 6)
     threading.Thread(target=sampler, daemon=True).start()
     try:
         cert, key = remote_security_config()

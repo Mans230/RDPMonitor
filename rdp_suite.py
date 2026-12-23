@@ -12,9 +12,6 @@ import secrets
 import subprocess
 import sys
 import time
-import ssl
-import urllib.request
-import webbrowser
 
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -341,6 +338,8 @@ def _notification_backlog(now):
 
 
 def print_status():
+    import ssl
+    import urllib.request
     result = {"webconsole": False, "backup": backup_status(),
               "notification_backlog": _notification_backlog(time.time())}
     try:
@@ -451,6 +450,7 @@ def main():
     if command == "backup-status":
         print(json.dumps(backup_status(), indent=2)); return 0
     if command == "open":
+        import webbrowser
         webbrowser.open(_webconsole_endpoint()[0]); return 0
     if command == "backup-gui":
         subprocess.Popen([_python(False), os.path.join(BACKUP_ROOT, "app", "main.py")],

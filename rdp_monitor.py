@@ -42,6 +42,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from importlib.util import find_spec
 from datetime import datetime, timedelta, timezone
 
 import psutil
@@ -105,12 +106,33 @@ subprocess = SimpleNamespace(**{name: getattr(subprocess, name) for name in dir(
 subprocess.run = _quiet_run
 subprocess.Popen = _quiet_popen
 
-try:
-    import matplotlib
-    matplotlib.use("Agg")
-    HAS_MATPLOTLIB = True
-except ImportError:
-    HAS_MATPLOTLIB = False
+HAS_MATPLOTLIB = find_spec("matplotlib") is not None
+_chart_lock = threading.Lock()
+
+
+def _render_chart(kind, *args):
+    with _chart_lock:
+        path = None
+        try:
+            fd, path = tempfile.mkstemp(prefix="rdp_monitor_chart_", suffix=".png")
+            os.close(fd)
+            subprocess.run([sys.executable, os.path.join(BASE_DIR, "chart_worker.py")],
+                           input=json.dumps([kind, path, args]).encode("utf-8"),
+                           timeout=90, check=True)
+            return path
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"[chart] rendering failed: {exc}")
+            if path:
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            return None
+
+
+def _send_chart(path, caption):
+    if not send_photo(path, caption, cleanup=True):
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
 
 # ----------------------------- Settings -----------------------------
 
@@ -857,29 +879,13 @@ def image_upload_chart():
     if len(samples) < 2:
         send_message("Not enough progress data yet - try again in a few minutes.")
         return
-    try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except Exception as e:
-        send_message("[X] Charts need matplotlib: " + esc(str(e)))
-        return
-    xs = [s[0] for s in samples]
-    gbs = [(s[2] or 0) / (1024 ** 3) for s in samples]
-    pcts = [s[1] for s in samples]
     name = os.path.basename(_image_state.get("vhdx") or "image")
-    fig, ax = plt.subplots(figsize=(9, 4.5))
-    ax.plot(xs, gbs, color="#2563eb", linewidth=2, marker="o", markersize=3)
-    ax.set_title("Upload progress - " + name)
-    ax.set_xlabel("Minutes")
-    ax.set_ylabel("Uploaded (GB)")
-    ax.grid(True, alpha=0.3)
-    fig.tight_layout()
-    path = os.path.join(BASE_DIR, "upload_chart.png")
-    fig.savefig(path, dpi=110)
-    plt.close(fig)
+    path = _render_chart("upload", samples, name)
+    if not path:
+        send_message("[X] Upload chart unavailable. Check matplotlib installation.")
+        return
     last = samples[-1]
-    send_photo(path, "<b>Upload progress</b>\n"
+    _send_chart(path, "<b>Upload progress</b>\n"
                      f"{last[1]}% - {last[2] / (1024 ** 3):.2f} GB uploaded\n"
                      "To: " + esc(_image_state.get("remote") or ""))
 
@@ -3663,6 +3669,7 @@ def monitor_control_loop():
     reads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="panel-read")
     writes = ThreadPoolExecutor(max_workers=1, thread_name_prefix="panel-write")
     pending = set()
+    idle_delay = 0.05
     while True:
         try:
             pending = {job for job in pending if not job.done()}
@@ -3692,8 +3699,11 @@ def monitor_control_loop():
                 pool = reads if _panel_read_request(req) else writes
                 pending.add(pool.submit(_process_panel_request, req, claimed))
             if not os.path.isfile(MONITOR_REQUEST):
-                time.sleep(0.05)
+                # Back off directory scans only while the mailbox is idle.
+                idle_delay = 0.05 if pending else min(0.25, idle_delay * 2)
+                time.sleep(idle_delay)
                 continue
+            idle_delay = 0.05
             claimed = MONITOR_REQUEST + ".processing"
             try:
                 os.replace(MONITOR_REQUEST, claimed)
@@ -6133,36 +6143,13 @@ def make_chart(hours=24):
     """Plots another consumption N hours and returns the image path or None"""
     if not HAS_MATPLOTLIB or len(_history) < 2:
         return None
-    import matplotlib.pyplot as plt
     now = time.time()
     pts = [h for h in _history if h["t"] >= now - hours * 3600]
     if len(pts) < 2:
         return None
 
-    ts = [datetime.fromtimestamp(h["t"]) for h in pts]
-    cpus = [h["c"] for h in pts]
-    rams = [h["r"] for h in pts]
-
-    fig, ax = plt.subplots(figsize=(10, 4.5), dpi=110)
-    ax.plot(ts, cpus, label="CPU %", color="#e74c3c", linewidth=1.4)
-    ax.plot(ts, rams, label="RAM %", color="#3498db", linewidth=1.4)
-    ax.axhline(config["cpu_alert_threshold"], color="gray",
-               linestyle="--", linewidth=0.8, alpha=0.6)
-    ax.axhline(config["critical_threshold"], color="red",
-               linestyle="--", linewidth=0.8, alpha=0.4)
-    ax.set_ylim(0, 100)
-    ax.set_ylabel("Percent %")
-    ax.set_title(f"CPU / RAM - last {hours}h")
-    ax.grid(alpha=0.3)
-    ax.legend(loc="upper left")
-    fig.autofmt_xdate()
-    fig.tight_layout()
-
-    path = os.path.join(tempfile.gettempdir(),
-                        f"rdp_monitor_chart_{time.time_ns()}.png")
-    fig.savefig(path)
-    plt.close(fig)
-    return path
+    return _render_chart("usage", pts, hours, config["cpu_alert_threshold"],
+                         config["critical_threshold"])
 
 
 # ----------------------------- Scheduled reports -----------------------------
@@ -6182,7 +6169,7 @@ def send_daily_report():
     txt = format_usage_summary(f"Daily report · {datetime.now():%Y-%m-%d}", s) + traffic_line
     chart = make_chart(24)
     if chart:
-        send_photo(chart, txt)
+        _send_chart(chart, txt)
     else:
         send_message(txt)
 
@@ -10283,15 +10270,9 @@ def handle_command(text):
         send_message("The diagram is being drawn...")
         path = make_chart(24)
         if path:
-            queued = send_photo(path, " Another consumption 24 hours (Every point = Minute)",
-                                cleanup=True)
-            if not queued:
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+            _send_chart(path, "CPU and RAM over the last 24 hours")
         else:
-            send_message(" There is not enough data yet - Collected every minute, try after a while.")
+            send_message("Chart unavailable. Check sample history and the chart renderer.")
 
     elif cmd == "/report":
         send_message("The report is being prepared...")

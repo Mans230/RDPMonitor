@@ -69,6 +69,11 @@ namespace RdpMonitor.Desktop
             var suite = data == null || data.Suite == null ? new SuiteData() : data.Suite;
             string state = watch.Demo ? "Sample data" : watch.NeedsPairing ? "Sign in" : watch.Cached ? "Saved reading" : watch.Paused ? "Paused" : offline ? "Offline" :
                 stale ? "Stale" : data == null ? "Connecting" : "Live";
+            if (tray != null) tray.Text = "RDP Monitor · " + state + (data == null ? "" :
+                " · CPU " + Format.Percent(data.Cpu) + " · RAM " + Format.Percent(data.Ram));
+
+            // Restore redraws the view. Keep tray updates and session expiry active.
+            if (WindowState == WindowState.Minimized && data != null && !watch.NeedsPairing) return;
             StateLabel.Text = state;
             LiveDot.Fill = (Brush)FindResource(state == "Live" ? "Good" : state == "Connecting" ? "Muted" : "Warn");
             ReadTime.Text = data == null ? "" : Format.LocalTime(data.Time, "HH:mm:ss");
@@ -80,9 +85,6 @@ namespace RdpMonitor.Desktop
             OpenPanel.Visibility = On(watch.PanelAddress != null);
             OpenPanel.ToolTip = watch.PanelAddress;
             Export.IsEnabled = data != null;
-            if (tray != null) tray.Text = "RDP Monitor · " + state + (data == null ? "" :
-                " · CPU " + Format.Percent(data.Cpu) + " · RAM " + Format.Percent(data.Ram));
-
             bool warning = AlertMessage != null && !offline && !stale;
             Notice.Visibility = On(page != 5 && page != 6 && (offline || stale || warning));
             FixNotice.Content = watch.NeedsPairing ? "Pair again" : warning ? "Preferences" : "Retry";

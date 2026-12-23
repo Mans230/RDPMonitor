@@ -23,7 +23,6 @@ If there is a password in the settings, it is used AES (pyzipper) — The file o
 import os
 import threading
 import time
-import json
 import fnmatch
 import hashlib
 import shutil
@@ -43,18 +42,15 @@ from i18n import tr
 TOOL_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 BACKUP_DIR = os.path.join(TOOL_ROOT, "local_backups")
 
-# Read batch size during partitioning — 8MB So that the entire file is not read in memory
-CHUNK_SIZE = 8 * 1024 * 1024
+# Bound transient memory when hashing and splitting large archives.
+CHUNK_SIZE = 1024 * 1024
 
 # Files held by the scheduler and by outstanding uploads — Do not delete them during cleaning
 _files_in_use = {}
 _files_in_use_lock = threading.Lock()
 
 # Statistics of the last successful backup — He reads it scheduler To report
-LAST_STATS = {"count": 0, "size": 0, "errors": 0, "verified": None, "sha256": "", "signature": None}
-
-# Status of the latest local copy (Content fingerprint) — To reveal "No change" Keep one copy
-LOCAL_STATE_FILE = os.path.join(TOOL_ROOT, "logs", "local_state.json")
+LAST_STATS = {"count": 0, "size": 0, "errors": 0, "verified": None, "sha256": ""}
 
 
 class _Cancelled(Exception):
@@ -257,59 +253,6 @@ def verify_archive(path, password="", expected_count=None, manifest_name=None):
         return False, str(e)
 
 
-_SAMPLE = 64 * 1024
-
-
-def _file_sample_digest(fp):
-    """Cheap content fingerprint: size plus the first and last 64 KB."""
-    st = os.stat(fp)
-    h = hashlib.sha256()
-    h.update(str(st.st_size).encode())
-    with open(fp, "rb") as f:
-        h.update(f.read(_SAMPLE))
-        if st.st_size > 2 * _SAMPLE:
-            f.seek(-_SAMPLE, os.SEEK_END)
-            h.update(f.read(_SAMPLE))
-    return h.hexdigest()
-
-
-def files_signature(files):
-    """Content fingerprint: Relative path + Size + Edit time + content sample.
-
-    Including a content sample avoids deleting a distinct backup when two source
-    states happen to share the same size and (coarse) modification time.
-    """
-    h = hashlib.sha256()
-    for fp in sorted(files):
-        try:
-            st = os.stat(fp)
-            try:
-                digest = _file_sample_digest(fp)
-            except OSError:
-                digest = "unreadable"
-            h.update(f"{_arcname_for(fp)}|{st.st_size}|{int(st.st_mtime)}|{digest}\n".encode("utf-8", "replace"))
-        except OSError:
-            h.update(f"{_arcname_for(fp)}|unreadable\n".encode("utf-8", "replace"))
-    return h.hexdigest()
-
-
-def _load_local_state():
-    try:
-        with open(LOCAL_STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def _save_local_state(state):
-    try:
-        os.makedirs(os.path.dirname(LOCAL_STATE_FILE), exist_ok=True)
-        with open(LOCAL_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f)
-    except Exception:
-        pass
-
-
 def create_backup(cfg, log=None, progress_cb=None, cancel_event=None):
     """Create a backup archive.
 
@@ -357,7 +300,6 @@ def create_backup(cfg, log=None, progress_cb=None, cancel_event=None):
     if missing and bcfg.get("require_all_sources", True):
         _log(tr("core.backup.missing_sources", list=", ".join(missing[:5])), "ERROR")
         raise ValueError(tr("core.backup.missing_sources", list=", ".join(missing[:5])))
-    signature = files_signature(files)
     if not files:
         raise ValueError(tr("core.backup.no_files"))
 
@@ -485,7 +427,7 @@ def create_backup(cfg, log=None, progress_cb=None, cancel_event=None):
     LAST_STATS.update({"archive": archive_path, "count": len(manifest), "size": size, "errors": errors,
                        "missing": len(missing), "encrypted": bool(use_aes),
                        "vss": vss_state,
-                       "verified": None, "sha256": "", "signature": signature})
+                       "verified": None, "sha256": ""})
     _log(tr("core.backup.done", name=archive_name,
             size_mb=f"{size / 1024 / 1024:.1f}", errors=errors))
 
@@ -550,7 +492,7 @@ def _try_remove(full, name, _log, force=False):
     return True
 
 
-def cleanup_old_local(cfg, log=None, current_name=None, current_signature=None):
+def cleanup_old_local(cfg, log=None, current_name=None):
     """Prune local ZIPs only after a fully successful job, keeping N copies."""
     _log = log or _default_log
     keep = max(1, int(cfg["backup"].get("keep_local_copies", 1)))
@@ -566,8 +508,6 @@ def cleanup_old_local(cfg, log=None, current_name=None, current_signature=None):
         for old in zips:
             if old != current_name and old not in keep_set:
                 _try_remove(os.path.join(BACKUP_DIR, old), old, _log)
-        if current_name and current_signature:
-            _save_local_state({"signature": current_signature, "archive": current_name})
         # Remnants of partition parts: Yes .part* A retained copy does not follow the same rules
         _remove_stray_parts(all_files, current_name, _log)
     except Exception as e:

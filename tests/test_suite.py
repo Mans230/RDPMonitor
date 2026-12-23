@@ -137,6 +137,18 @@ class SuiteTests(unittest.TestCase):
             finally:
                 backup_engine.BACKUP_DIR = old_dir
 
+    def test_hash_and_split_across_buffer_boundaries(self):
+        import backup_engine
+        import hashlib
+        with tempfile.TemporaryDirectory() as root:
+            data = b"abc" * 800000
+            path = Path(root) / "archive.zip"
+            path.write_bytes(data)
+            self.assertEqual(backup_engine.file_sha256(path), hashlib.sha256(data).hexdigest())
+            parts = backup_engine.split_file(str(path), max_part_bytes=1100000)
+            self.assertEqual([Path(p).stat().st_size for p in parts], [1100000, 1100000, 200000])
+            self.assertEqual(b"".join(Path(p).read_bytes() for p in parts), data)
+
     def test_backup_restore_round_trip(self):
         import backup_engine
         import restore
@@ -490,7 +502,7 @@ class SuiteTests(unittest.TestCase):
                                       return_value=([str(partial)], "partial")), \
                     mock.patch.object(backup_engine, "LAST_STATS",
                                       {"size": len(b"new-partial"), "count": 1,
-                                       "archive": str(partial), "signature": "same"}), \
+                                       "archive": str(partial)}), \
                     mock.patch.object(backup_scheduler.monitor, "ping"), \
                     mock.patch.object(backup_scheduler, "record_successful_run"), \
                     mock.patch.object(backup_engine, "cleanup_old_local") as cleanup:
@@ -514,14 +526,12 @@ class SuiteTests(unittest.TestCase):
             cfg["backup"]["keep_local_copies"] = 1
             cfg["cloud"]["remotes"] = []          # isolate from the real cloud remote
             with mock.patch.object(backup_engine, "BACKUP_DIR", str(out)), \
-                    mock.patch.object(backup_engine, "LOCAL_STATE_FILE",
-                                      str(out / "local_state.json")), \
                     mock.patch.object(backup_engine, "RECENCY_GUARD", 0), \
                     mock.patch.object(backup_engine, "create_backup",
                                       return_value=([str(current)], "ok")), \
                     mock.patch.object(backup_engine, "LAST_STATS",
                                       {"size": len(b"current"), "count": 1,
-                                       "archive": str(current), "signature": "same"}), \
+                                       "archive": str(current)}), \
                     mock.patch.object(backup_scheduler.monitor, "ping"), \
                     mock.patch.object(backup_scheduler, "record_successful_run"):
                 result = backup_scheduler.run_full_backup(cfg, manual=True)

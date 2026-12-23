@@ -603,8 +603,7 @@ def _run_full_backup_unlocked(cfg, tg=None, manual=False, progress_cb=None, canc
             archive = backup_engine.LAST_STATS.get("archive", "")
             if archive:
                 backup_engine.cleanup_old_local(
-                    cfg, log=log, current_name=os.path.basename(archive),
-                    current_signature=backup_engine.LAST_STATS.get("signature"))
+                    cfg, log=log, current_name=os.path.basename(archive))
                 if backup_engine.LAST_STATS.get("verified") is True:
                     for remote in dict.fromkeys(cloud_uploader._normalized_remotes(cfg)):
                         if _is_cancelled(cancel_event):
